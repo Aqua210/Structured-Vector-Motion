@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
+from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import cv2
 import numpy as np
 
+from svm._directory_publication import publish_directory
 from svm.artifacts import ArtifactStore
 from svm.cli import _validate_schema
 from svm.evaluator import canonical_bytes
@@ -38,7 +42,7 @@ GENERATOR = GeneratorProvenance("editor:armor-validation", "0.1", "svm-core", PR
 FLOW = {"winSize": (21, 21), "maxLevel": 3}
 
 
-def decode(path: Path, start: int, stop: int) -> Iterator[tuple[int, np.ndarray]]:
+def decode(path: Path, start: int, stop: int) -> Generator[tuple[int, np.ndarray], None, None]:
     cap = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG)
     try:
         if not cap.isOpened() or (
@@ -257,7 +261,7 @@ def overlay(image: np.ndarray, polygon: np.ndarray, offset: list[float], color) 
 
 
 def validate(input_file: Path, output: Path) -> dict[str, Any]:
-    if output.exists() or not output.parent.is_dir():
+    if os.path.lexists(output) or not output.parent.is_dir():
         raise ValueError("Use a fresh output directory under an existing parent")
     cv2.setNumThreads(1)
     started = time.perf_counter()
@@ -275,22 +279,23 @@ def validate(input_file: Path, output: Path) -> dict[str, Any]:
     edit_tick = labels["edit"]["tick"]
     frames = {}
     observations = []
-    iterator = decode(input_file, start, stop)
-    try:
-        _, first = next(iterator)
-        anchor = cv2.cvtColor(first, cv2.COLOR_BGR2GRAY)
-        points = cv2.goodFeaturesToTrack(anchor, 180, 0.005, 5, mask=mask)
-        if points is None:
-            raise ValueError("No feature points inside the annotated plate")
-        frames[0] = first
-        observations.append({"tick": 0, "status": "USER_ANCHOR", "translation_xy_px": [0, 0]})
-        for index, frame in iterator:
-            if str(index) in manual:
-                frames[index] = frame
-            sample = measure(anchor, cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), points)
-            observations.append({"tick": index, **sample})
-    finally:
-        iterator.close()
+    with TemporaryDirectory(prefix="svm-armor-source-") as directory:
+        snapshot = Path(directory) / "source.mp4"
+        snapshot.write_bytes(source)
+        # The file must be closed before FFmpeg opens it on Windows.
+        with closing(decode(snapshot, start, stop)) as iterator:
+            _, first = next(iterator)
+            anchor = cv2.cvtColor(first, cv2.COLOR_BGR2GRAY)
+            points = cv2.goodFeaturesToTrack(anchor, 180, 0.005, 5, mask=mask)
+            if points is None:
+                raise ValueError("No feature points inside the annotated plate")
+            frames[0] = first
+            observations.append({"tick": 0, "status": "USER_ANCHOR", "translation_xy_px": [0, 0]})
+            for index, frame in iterator:
+                if str(index) in manual:
+                    frames[index] = frame
+                sample = measure(anchor, cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), points)
+                observations.append({"tick": index, **sample})
     unknown = [entry["tick"] for entry in observations if entry["status"] == "UNKNOWN"]
     if unknown:
         raise ValueError(f"Armor track is discontinuous at ticks {unknown}")
@@ -325,8 +330,6 @@ def validate(input_file: Path, output: Path) -> dict[str, Any]:
             1,
             cv2.LINE_AA,
         )
-    if digest(bounded_read(input_file, 32 * 1024 * 1024)) != source_hash:
-        raise ValueError("Source bytes changed during measurement")
     report = {
         "classification": CLASSIFICATION,
         "profile": PROFILE,
@@ -347,13 +350,19 @@ def validate(input_file: Path, output: Path) -> dict[str, Any]:
         "editing": editing,
         "elapsed_seconds": time.perf_counter() - started,
     }
-    output.mkdir()
-    for name, data in {"before": before, "after": after}.items():
-        (output / f"{name}.svm.json").write_bytes(json_bytes(data))
-        (output / f"{name}.svg").write_text(svgs[name], encoding="utf-8", newline="\n")
-    if not cv2.imwrite(str(output / "comparison.png"), image):
-        raise ValueError("Could not write the comparison image")
-    (output / "report.json").write_bytes(json_bytes(report))
+    with TemporaryDirectory(prefix=".armor-validation-", dir=output.parent) as directory:
+        staged = Path(directory) / "result"
+        staged.mkdir()
+        for name, data in {"before": before, "after": after}.items():
+            (staged / f"{name}.svm.json").write_bytes(json_bytes(data))
+            (staged / f"{name}.svg").write_text(svgs[name], encoding="utf-8", newline="\n")
+        # Let Python open the PNG's destination so Unicode paths work on Windows.
+        encoded, comparison = cv2.imencode(".png", image)
+        if not encoded:
+            raise ValueError("Could not write the comparison image")
+        (staged / "comparison.png").write_bytes(comparison.tobytes())
+        (staged / "report.json").write_bytes(json_bytes(report))
+        publish_directory(staged, output)
     return report
 
 
