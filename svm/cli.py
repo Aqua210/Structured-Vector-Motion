@@ -676,7 +676,7 @@ def command_promote_components(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def command_ingest_video(args: argparse.Namespace) -> dict[str, Any]:
-    from .video_ingestion import MAX_VIDEO_BYTES, VideoSampling, ingest_video
+    from .video_ingestion import MAX_VIDEO_BYTES, VideoIngestionError, VideoSampling, ingest_video
 
     output = Path(args.output_directory)
     if os.path.lexists(output):
@@ -690,7 +690,7 @@ def command_ingest_video(args: argparse.Namespace) -> dict[str, Any]:
     with Path(args.video).open("rb") as stream:
         content = stream.read(MAX_VIDEO_BYTES + 1)
     if len(content) > MAX_VIDEO_BYTES:
-        raise CliError("Video input exceeds the 32 MiB limit")
+        raise VideoIngestionError("Video input exceeds the 32 MiB limit")
     artifacts = ArtifactStore()
     source = artifacts.import_bytes(content, media_type="video/x-msvideo")
     result = ingest_video(

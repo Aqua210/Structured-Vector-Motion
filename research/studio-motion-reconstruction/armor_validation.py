@@ -362,6 +362,8 @@ def validate(input_file: Path, output: Path) -> dict[str, Any]:
             raise ValueError("Could not write the comparison image")
         (staged / "comparison.png").write_bytes(comparison.tobytes())
         (staged / "report.json").write_bytes(json_bytes(report))
+        if digest(bounded_read(input_file, 32 * 1024 * 1024)) != source_hash:
+            raise ValueError("Source bytes changed during measurement")
         publish_directory(staged, output)
     return report
 

@@ -115,7 +115,8 @@ class S11DAtomicPublicationTest(unittest.TestCase):
                     shutil.rmtree(output, ignore_errors=True)
 
                     def fake_write(target: Path, data, *, victim=victim):
-                        if target.parent == output and target.name == victim:
+                        if target.is_relative_to(parent) and target.name == victim:
+                            real_write(target, data[:8])
                             raise OSError(f"injected write interruption at {target.name}")
                         return real_write(target, data)
 

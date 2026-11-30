@@ -73,16 +73,20 @@ class ArmorValidationIOTest(unittest.TestCase):
         self.assertEqual(list(self.root.glob(".armor-validation-*")), [])
 
     def test_reports_and_authors_the_bytes_used_by_the_mock_decoder(self):
+        original = self.input_file.read_bytes()
         replacement = b"Synthetic replacement at the original path"
 
         def replace_original(path, start, stop):
             self.input_file.write_bytes(replacement)
-            yield from self.decode_snapshot(path, start, stop)
+            try:
+                yield from self.decode_snapshot(path, start, stop)
+            finally:
+                self.input_file.write_bytes(original)
 
         with patch.object(armor_validation, "decode", replace_original):
             report = validate(self.input_file, self.output)
 
-        self.assertEqual(self.input_file.read_bytes(), replacement)
+        self.assertEqual(self.input_file.read_bytes(), original)
         self.assertEqual(report["source_sha256"], self.decoder_hash)
         self.assertEqual(report["editing"]["source_artifact_id"], f"artifact:{self.decoder_hash}")
         self.assertEqual(json.loads((self.output / "report.json").read_bytes()), report)

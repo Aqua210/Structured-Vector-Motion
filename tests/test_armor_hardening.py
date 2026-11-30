@@ -297,16 +297,9 @@ class ArmorAtomicPublicationTest(unittest.TestCase):
 
     def test_comparison_write_failure_leaves_no_success_output(self):
         output = SCRATCH / "comparison-failure-output"
-        real_imwrite = cv2.imwrite
-
-        def failing_imwrite(path, *args, **kwargs):
-            if Path(path).name == "comparison.png":
-                return False
-            return real_imwrite(path, *args, **kwargs)
-
         with (
             patch.object(armor, "LABELS", self.labels_path),
-            patch.object(armor.cv2, "imwrite", side_effect=failing_imwrite),
+            patch.object(armor.cv2, "imencode", return_value=(False, None)),
             self.assertRaisesRegex(ValueError, "Could not write the comparison image"),
         ):
             armor.validate(self.video, output)
