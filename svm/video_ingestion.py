@@ -21,6 +21,7 @@ POLICY = "svm-controlled-avi-ffv1-ingestion@0.1"
 RASTER_POLICY = "svm-exact-binary-gray8-video-frames@0.1"
 MANIFEST_MEDIA = "application/vnd.svm.video-frame-manifest+json;version=0.1"
 WHEEL_VERSION = "4.14.0.94"
+MAX_VIDEO_BYTES = 32 * 1024 * 1024
 MAX_PIXELS = 16_000_000
 MAX_FRAMES = 256
 
@@ -125,7 +126,7 @@ def _one(chunks: list[tuple[bytes, bytes]], tag: bytes) -> bytes:
 def _avi_metadata(content: bytes) -> dict[str, Any]:
     # Read bounded RIFF metadata, not compressed pixels. No general container parser.
     if (
-        not 12 <= len(content) <= 32 * 1024 * 1024
+        not 12 <= len(content) <= MAX_VIDEO_BYTES
         or content[:4] != b"RIFF"
         or content[8:12] != b"AVI "
         or struct.unpack_from("<I", content, 4)[0] + 8 != len(content)

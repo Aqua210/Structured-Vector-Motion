@@ -4,11 +4,15 @@ import json
 import struct
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
+from svm._directory_publication import publish_directory
 from svm.artifacts import ArtifactError, ArtifactKind, ArtifactStore
+from svm.cli import main
 from svm.evaluator import canonical_bytes
 from svm.video_ingestion import (
     VideoIngestionError,
@@ -20,6 +24,20 @@ from svm.video_ingestion import (
 )
 
 FIXTURE = Path(__file__).resolve().parents[1] / "examples/038-controlled-video-ingestion"
+
+
+def _cli_args(output: Path, indices: tuple[int, ...] = (0, 3)) -> list[str]:
+    args = [
+        "ingest-video",
+        str(FIXTURE / "scene.avi"),
+        "--ticks-per-second",
+        "12",
+        "--output-directory",
+        str(output),
+    ]
+    for index in indices:
+        args.extend(("--frame-index", str(index)))
+    return args
 
 
 class VideoIngestionTest(unittest.TestCase):
@@ -289,22 +307,9 @@ class VideoIngestionTest(unittest.TestCase):
             verify_video_manifest(forged_store, result.manifest.document_reference())
 
     def test_cli_exports_portable_input_bundle_without_document(self):
-        from svm.cli import main
-
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "extracted"
-            args = [
-                "ingest-video",
-                str(FIXTURE / "scene.avi"),
-                "--frame-index",
-                "0",
-                "--frame-index",
-                "3",
-                "--ticks-per-second",
-                "12",
-                "--output-directory",
-                str(output),
-            ]
+            args = _cli_args(output)
             stdout, stderr = io.StringIO(), io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 self.assertEqual(main(args), 0)
@@ -316,3 +321,93 @@ class VideoIngestionTest(unittest.TestCase):
             )
             with redirect_stderr(stderr):
                 self.assertEqual(main(args), 2)
+
+    def test_cli_rejects_large_input_after_one_bounded_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "extracted"
+            source = io.BytesIO(b"x" * 100)
+            stderr = io.StringIO()
+            with (
+                patch("svm.video_ingestion.MAX_VIDEO_BYTES", 64),
+                patch.object(Path, "open", return_value=source),
+                patch.object(source, "read", wraps=source.read) as read,
+                patch.object(ArtifactStore, "import_bytes") as import_bytes,
+                redirect_stderr(stderr),
+            ):
+                self.assertEqual(main(_cli_args(output)), 2)
+            read.assert_called_once_with(65)
+            import_bytes.assert_not_called()
+            self.assertIn("limit", json.loads(stderr.getvalue())["error"])
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_cli_cleans_staging_on_write_error_or_hash_mismatch(self):
+        write_bytes = Path.write_bytes
+        for failure in ("write", "digest"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "extracted"
+                stderr = io.StringIO()
+
+                def write(
+                    path: Path, content: bytes, *, output: Path = output, failure: str = failure
+                ) -> int:
+                    if path.suffix == ".png":
+                        self.assertFalse(output.exists())
+                        if failure == "write":
+                            write_bytes(path, content[:1])
+                            raise OSError("injected write failure")
+                        content = b"\0" + content[1:]
+                    return write_bytes(path, content)
+
+                with patch.object(Path, "write_bytes", write), redirect_stderr(stderr):
+                    self.assertEqual(main(_cli_args(output)), 2)
+                error = json.loads(stderr.getvalue())["error"]
+                self.assertIn("write failure" if failure == "write" else "Artifact", error)
+                self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_cli_preserves_empty_destination_created_while_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "extracted"
+            stderr = io.StringIO()
+
+            def publish(staging: Path, destination: Path) -> None:
+                self.assertEqual(destination, output)
+                self.assertFalse(destination.exists())
+                destination.mkdir()
+                publish_directory(staging, destination)
+
+            with patch("svm.cli.publish_directory", side_effect=publish), redirect_stderr(stderr):
+                self.assertEqual(main(_cli_args(output)), 2)
+            self.assertIn("already exist", json.loads(stderr.getvalue())["error"])
+            self.assertEqual(list(output.iterdir()), [])
+            self.assertEqual(list(Path(directory).iterdir()), [output])
+
+    def test_concurrent_cli_runs_publish_one_complete_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "extracted"
+            stdout, stderr = io.StringIO(), io.StringIO()
+            ready = Barrier(2, timeout=15)
+
+            def publish(staging: Path, destination: Path) -> None:
+                ready.wait()
+                publish_directory(staging, destination)
+
+            with (
+                patch("svm.cli.publish_directory", side_effect=publish),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+                ThreadPoolExecutor(max_workers=2) as executor,
+            ):
+                first = executor.submit(main, _cli_args(output, (0,)))
+                second = executor.submit(main, _cli_args(output, (3,)))
+                self.assertEqual(sorted((first.result(), second.result())), [0, 2])
+            self.assertIn("already exist", json.loads(stderr.getvalue())["error"])
+            manifest = json.loads((output / "frame-manifest.json").read_bytes())
+            occurrences = json.loads(stdout.getvalue())["occurrences"]
+            self.assertEqual(occurrences, manifest["occurrences"])
+            self.assertEqual(len(occurrences), 1)
+            self.assertEqual(occurrences[0]["frame_index"], 0 if first.result() == 0 else 3)
+            png = occurrences[0]["raster_artifact_id"].removeprefix("artifact:") + ".png"
+            self.assertEqual(
+                {path.name for path in output.iterdir()}, {"source.avi", "frame-manifest.json", png}
+            )
+            self.assertEqual(list(Path(directory).iterdir()), [output])
