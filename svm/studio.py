@@ -11,6 +11,7 @@ import json
 import math
 import threading
 import webbrowser
+from collections.abc import Callable
 from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException
 from http.server import ThreadingHTTPServer
@@ -23,15 +24,15 @@ from .anchored_regeneration import AnchoredRegenerationContract, ImpactTarget
 from .artifacts import ArtifactStore
 from .backends import GeometryBackend
 from .cli import _validate_schema
+from .editor_motion import DocumentEditorSession, StudioPreparedEdit
 from .editor_server import REPOSITORY_ROOT, MotionEditorHandler, _tick
-from .evaluator import Evaluator, canonical_bytes
+from .evaluator import Evaluator, Quality, canonical_bytes
 from .motion import MotionEvaluator, _sample_track
 from .operations import _geometry_bounds, get_operation_registry
 from .proposals import (
     AdapterRequest,
     GeneratorProvenance,
     Proposal,
-    ProposalAcceptor,
     ProposalConflictError,
 )
 from .renderers import SVGRenderer, SVGRenderOptions
@@ -146,7 +147,7 @@ def _demo() -> dict[str, Any]:
     return document
 
 
-def _scene(document: dict[str, Any], tick: int) -> EvaluatedScene:
+def _geometry_backend_for(document: dict[str, Any]) -> GeometryBackend | None:
     geometry: GeometryBackend | None = None
     if any(
         op["type"] in {"BooleanGeometry", "PathToPolygon"}
@@ -158,9 +159,19 @@ def _scene(document: dict[str, Any], tick: int) -> EvaluatedScene:
             raise ValueError("这个工程需要现有的 geometry 依赖（Shapely）") from exc
 
         geometry = ShapelyGeometryBackend()
+    return geometry
+
+
+def _segment_scenes(document: dict[str, Any]) -> Callable[[int], EvaluatedScene]:
+    # Research segment candidates are evaluated separately from the open project.
+    geometry = _geometry_backend_for(document)
     if document.get("animation", {}).get("content"):
-        return MotionEvaluator(document, geometry_backend=geometry).evaluate(tick).scene
-    return build_evaluated_scene(document, Evaluator(document, geometry_backend=geometry))
+        runtime = MotionEvaluator(document, geometry_backend=geometry)
+        return lambda tick: runtime.evaluate(tick, Quality.FINAL).scene
+    scene = build_evaluated_scene(
+        document, Evaluator(document, geometry_backend=geometry), Quality.FINAL
+    )
+    return lambda _tick: scene
 
 
 def _fit(scene: EvaluatedScene) -> tuple[float, float, float, float]:
@@ -180,7 +191,9 @@ def _fit(scene: EvaluatedScene) -> tuple[float, float, float, float]:
 
 
 def _fit_authored_segment(
-    document: dict[str, Any], opening_scene: EvaluatedScene
+    document: dict[str, Any],
+    opening_scene: EvaluatedScene,
+    scene_at: Callable[[int], EvaluatedScene],
 ) -> tuple[float, float, float, float]:
     tracks = document["animation"]["content"]
     if not tracks:
@@ -193,8 +206,7 @@ def _fit_authored_segment(
     ticks = {frame["tick"] for track in tracks for frame in track["keyframes"]}
     if len(ticks) > 120:
         return _fit(opening_scene)
-    evaluator = MotionEvaluator(document)
-    boxes = [_fit(evaluator.evaluate(tick).scene) for tick in sorted(ticks)]
+    boxes = [_fit(scene_at(tick)) for tick in sorted(ticks)]
     left = min(box[0] for box in boxes)
     top = min(box[1] for box in boxes)
     right = max(box[0] + box[2] for box in boxes)
@@ -204,20 +216,20 @@ def _fit_authored_segment(
 
 class Studio:
     def __init__(self, reference_bundle: Path = DEFAULT_REFERENCE_BUNDLE) -> None:
-        self.acceptor = ProposalAcceptor()
-        self.redo: list[str] = []
         self.reference_bundle = reference_bundle
         self.reference: StudioReference | None = None
         self.comparing = False
-        self.pending: tuple[AnchoredRegenerationContract, Proposal] | None = None
         self.pending_segment: Any = None
         self.guided_source: tuple[str, bytes, bytes | None] | None = None
         self._open(_demo(), DEFAULT_BOX)
 
     @property
     def head(self) -> str:
-        assert self.store.head is not None
-        return self.store.head
+        return self.session.head
+
+    @property
+    def store(self) -> RevisionStore:
+        return self.session.store
 
     def _open(
         self,
@@ -231,21 +243,20 @@ class Studio:
         # the exact snapshot or a value-only descendant before this call.
         if not comparing:
             _validate_schema(document)
-        store = RevisionStore.create(document)
-        scene = _scene(document, 0)
+        session = DocumentEditorSession.for_studio(
+            RevisionStore.create(document), ArtifactStore(), _geometry_backend_for
+        )
+        scene = session.studio_scene(0)
         if box is not None:
             new_box = box
         elif document["document_id"].startswith("document:studio-authored-"):
-            new_box = _fit_authored_segment(document, scene)
+            new_box = _fit_authored_segment(document, scene, session.studio_scene)
         else:
             new_box = _fit(scene)
         self._render(scene, new_box)
         self.box = new_box
-        self.store = store
-        self.artifacts = ArtifactStore()
-        self.redo.clear()
+        self.session = session
         self.comparing = comparing
-        self.pending = None
         self.pending_segment = None
         self.guided_source = None
 
@@ -268,6 +279,12 @@ class Studio:
     def _render(scene: EvaluatedScene, box: tuple[float, float, float, float]) -> str:
         if not all(math.isfinite(value) for value in box):
             raise ValueError("画布范围包含无效坐标")
+        for entity in scene.entities:
+            geometry = entity.geometry
+            if geometry.get("kind") == "transform" and not all(
+                math.isfinite(value) for value in geometry["matrix"]
+            ):
+                raise ValueError("对象组变换超出可渲染范围")
         width, height = box[2:]
         longest_edge = max(width, height)
         options = SVGRenderOptions(
@@ -281,28 +298,28 @@ class Studio:
         if not 0 <= tick <= MAX_TICK:
             raise ValueError("时间超出工作台范围")
         document = self.store.get_document(self.head)
+        state = self._project(document, tick, self.session.studio_scene(tick), self.box)
+        if self.session.studio_preview is not None:
+            state["preview"] = self._preview_state(self.session.studio_preview, tick)
+        return state
+
+    def _project(
+        self,
+        document: dict[str, Any],
+        tick: int,
+        scene: EvaluatedScene,
+        box: tuple[float, float, float, float],
+    ) -> dict[str, Any]:
         registry = get_operation_registry(document["semantics_version"])
         reference = self.reference if self.comparing else None
         tracks = document.get("animation", {}).get("content", [])
-        preview = None
-        if self.pending is not None:
-            contract, proposal = self.pending
-            candidate = self.acceptor.validate_anchored(
-                self.store, proposal, contract, self.artifacts
-            )
-            preview = {
-                "id": proposal.proposal_id,
-                "svg": self._render(_scene(candidate, tick), self.box),
-                "track": contract.regeneration_scope[0].target,
-                "keyframe": contract.regeneration_scope[0].parameter,
-            }
         return {
-            "svg": self._render(_scene(document, tick), self.box),
+            "svg": self._render(scene, box),
             "tick": tick,
-            "viewBox": self.box,
+            "viewBox": box,
             "revision": self.head,
             "undo": bool(self.store.revisions[self.head].parent_ids),
-            "redo": bool(self.redo),
+            "redo": self.session.studio_can_redo,
             "document": document,
             "recoveryAvailable": (self.reference_bundle / "report.json").is_file(),
             "canPrepareRecovery": self.reference_bundle == DEFAULT_REFERENCE_BUNDLE
@@ -314,24 +331,66 @@ class Studio:
             )
             if document["document_id"].startswith("document:studio-authored-")
             else None,
-            "preview": preview,
+            "preview": None,
+            "groupTrackTargets": {}
+            if self.comparing
+            else self.session.studio_group_track_targets(document),
             "animatable": {
                 op["id"]: sorted(registry.definition(op["type"]).animatable_parameters)
                 for op in document["construction"]["operations"]
             },
         }
 
+    def _preview_state(self, prepared: StudioPreparedEdit, tick: int) -> dict[str, Any]:
+        preview = {"id": prepared.preview_id, "svg": self._render(prepared.scene(tick), self.box)}
+        if prepared.group_track is not None:
+            return {**preview, **prepared.group_track}
+        if prepared.contract is None:
+            raise ValueError("无效的工作台预览")
+        scope = prepared.contract.regeneration_scope[0]
+        return {**preview, "track": scope.target, "keyframe": scope.parameter}
+
+    def _show_preview(self, prepared: StudioPreparedEdit, tick: int) -> dict[str, Any]:
+        state = self._project(
+            self.store.get_document(self.head), tick, self.session.studio_scene(tick), self.box
+        )
+        state["preview"] = self._preview_state(prepared, tick)
+        self.session.set_studio_preview(prepared)
+        return state
+
+    def _accept_edit(
+        self, prepared: StudioPreparedEdit, tick: int, *, fit: bool = False
+    ) -> dict[str, Any]:
+        scene = prepared.scene(tick)
+        box = _fit(scene) if fit else self.box
+        # Prepare the accepted projection before allowing the Proposal to write a Revision.
+        state = self._project(prepared.document, tick, scene, box)
+        revision = self.session.accept_studio_edit(prepared)
+        self.box = box
+        state.update(revision=revision.revision_id, undo=bool(revision.parent_ids), redo=False)
+        return state
+
     def action(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if payload["revision"] != self.head:
+        revision = payload["revision"]
+        if not isinstance(revision, str):
+            raise ValueError("修订 ID 必须是字符串")
+        if revision != self.head:
             raise ProposalConflictError("工程已有更新，请刷新后重试")
         tick, action = payload.get("tick", 0), payload["action"]
         if type(tick) is not int or not 0 <= tick <= MAX_TICK:
             raise ValueError("时间必须是工作台范围内的整数 tick")
         document = self.store.get_document(self.head)
         if action == "clear-preview":
-            self.pending = None
-            self.pending_segment = None
-            return self.state(tick)
+            active = self.session.studio_preview
+            ordinary = active is not None and active.group_track is not None
+            state = self._project(document, tick, self.session.studio_scene(tick), self.box)
+            if "preview" in payload:
+                self.session.clear_studio_preview(payload["preview"])
+            else:
+                self.session.clear_studio_preview()
+            if not ordinary:
+                self.pending_segment = None
+            return state
         if action in {"prepare-segment", "prepare-demo-segment"}:
             return self._prepare_segment(payload, tick)
         if action in {"inspect-guided-source", "analyze-guided-source", "prepare-guided-segment"}:
@@ -346,18 +405,13 @@ class Studio:
             self.guided_source = None
             return {"discarded": True}
         if action == "preview-keyframe":
-            self._preview_keyframe(document, payload, tick)
-            return self.state(tick)
+            return self._show_preview(self._preview_keyframe(document, payload, tick), tick)
+        if action == "preview-create-group-track":
+            return self._preview_group_track(payload, tick)
         if action == "accept-preview":
-            if self.pending is None:
-                raise ValueError("没有待确认的修改")
-            contract, proposal = self.pending
-            if payload.get("preview") != proposal.proposal_id:
-                raise ProposalConflictError("待确认的修改已有更新")
-            self.acceptor.accept_anchored(self.store, proposal, contract, self.artifacts)
-            self.pending = None
-            self.redo.clear()
-            return self.state(tick)
+            return self._accept_edit(
+                self.session.require_studio_preview(payload.get("preview")), tick
+            )
         if action == "recovery":
             self._prepare_reference()
             reference = self._load_reference()
@@ -380,22 +434,16 @@ class Studio:
                 self._open(_demo() if action == "demo" else _empty(), DEFAULT_BOX)
             return self.state(0)
         if action == "fit":
-            scene = _scene(document, tick)
+            scene = self.session.studio_scene(tick)
             new_box = self.reference.box if self.comparing and self.reference else _fit(scene)
             self._render(scene, new_box)
             self.box = new_box
             return self.state(tick)
         if action == "undo":
-            parents = self.store.revisions[self.head].parent_ids
-            if parents:
-                self.redo.append(self.head)
-                self.store.checkout(parents[0])
-                self.pending = None
+            self.session.studio_undo()
             return self.state(tick)
         if action == "redo":
-            if self.redo:
-                self.store.checkout(self.redo.pop())
-                self.pending = None
+            self.session.studio_redo()
             return self.state(tick)
         if self.comparing and action != "track-keyframe":
             raise ValueError("受控视频示例仅支持修改已有运动轨道的关键帧数值")
@@ -403,7 +451,8 @@ class Studio:
             svg = payload["svg"]
             if not isinstance(svg, str) or "<!DOCTYPE" in svg.upper():
                 raise ValueError("SVG 不支持文档类型声明")
-            artifact = self.artifacts.import_bytes(svg.encode("utf-8"), media_type="image/svg+xml")
+            artifacts = self.session.studio_artifacts
+            artifact = artifacts.import_bytes(svg.encode("utf-8"), media_type="image/svg+xml")
             request = AdapterRequest.from_store(
                 self.store,
                 self.head,
@@ -412,7 +461,7 @@ class Studio:
                 options={"namespace": f"studio-{_digest(self.head, artifact.artifact_id)}"},
             )
             try:
-                proposal = SVGImportAdapter().propose(request, self.artifacts)
+                proposal = SVGImportAdapter().propose(request, artifacts)
             except ImportError as exc:
                 raise ValueError("当前 Python 缺少 SVG 解析所需的依赖，请使用启动脚本") from exc
         else:
@@ -424,15 +473,8 @@ class Studio:
                 ACTOR,
                 Transaction(f"transaction:studio:{identity}", changes, f"Studio {action}"),
             )
-        candidate = self.acceptor.validate(self.store, proposal, self.artifacts)
-        scene = _scene(candidate, tick)
-        new_box = _fit(scene) if action == "import" and not self.comparing else self.box
-        self._render(scene, new_box)
-        self.acceptor.accept(self.store, proposal, self.artifacts)
-        self.pending = None
-        self.box = new_box
-        self.redo.clear()
-        return self.state(tick)
+        prepared = self.session.prepare_studio_edit(proposal)
+        return self._accept_edit(prepared, tick, fit=action == "import")
 
     def _prepare_segment(self, payload: dict[str, Any], tick: int) -> dict[str, Any]:
         self.pending_segment = None
@@ -498,12 +540,13 @@ class Studio:
         return self._present_segment(prepared, tick, synthetic=False)
 
     def _present_segment(self, prepared: Any, tick: int, *, synthetic: bool) -> dict[str, Any]:
-        first = _scene(prepared.document, 0)
-        box = _fit_authored_segment(prepared.document, first)
+        scene_at = _segment_scenes(prepared.document)
+        first = scene_at(0)
+        box = _fit_authored_segment(prepared.document, first, scene_at)
         start = 0
         stop = prepared.report["document_end_tick"]
         first_svg = self._render(first, box)
-        last_svg = self._render(_scene(prepared.document, stop), box)
+        last_svg = self._render(scene_at(stop), box)
         self.pending_segment = (self.head, prepared, box)
         state = self.state(tick)
         return {
@@ -527,19 +570,18 @@ class Studio:
             raise ProposalConflictError("工程或研究片段预览已有更新")
         author = importlib.import_module("research.studio-motion-reconstruction.author_translation")
         result = author.accept(prepared, prepared.preview_id)
-        self.store = prepared.base
-        self.artifacts = prepared.artifacts
+        self.session = DocumentEditorSession.for_studio(
+            prepared.base, prepared.artifacts, _geometry_backend_for
+        )
         self.box = box
         self.comparing = False
-        self.redo.clear()
-        self.pending = None
         self.pending_segment = None
         self.guided_source = None
         return {**self.state(0), "segmentReceipt": result["report"]}
 
     def _preview_keyframe(
         self, document: dict[str, Any], payload: dict[str, Any], tick: int
-    ) -> None:
+    ) -> StudioPreparedEdit:
         tracks = document.get("animation", {}).get("content", [])
         track = next((item for item in tracks if item["id"] == payload["track"]), None)
         if track is None or track["value_type"] != "number" or not track["target"].get("group"):
@@ -567,9 +609,23 @@ class Studio:
                 "Studio scoped keyframe preview",
             ),
         )
-        candidate = self.acceptor.validate_anchored(self.store, proposal, contract, self.artifacts)
-        self._render(_scene(candidate, tick), self.box)
-        self.pending = (contract, proposal)
+        return self.session.prepare_studio_edit(proposal, contract)
+
+    def _preview_group_track(self, payload: dict[str, Any], tick: int) -> dict[str, Any]:
+        if self.comparing:
+            raise ValueError("受控视频对照模式不支持创建轨道")
+        allowed = {"action", "revision", "tick", "group_id", "property", "value", "interpolation"}
+        if payload.keys() - allowed:
+            raise ValueError("建轨请求包含不支持的字段")
+        kwargs = {"value": payload["value"]} if "value" in payload else {}
+        prepared = self.session.prepare_group_track(
+            payload["group_id"],
+            payload["property"],
+            ACTOR,
+            interpolation=payload.get("interpolation", "linear"),
+            **kwargs,
+        )
+        return self._show_preview(prepared, tick)
 
     def _changes(
         self, document: dict[str, Any], payload: dict[str, Any], tick: int
