@@ -76,6 +76,20 @@ def read_candidate_inference(snapshot: ArtifactSnapshot) -> dict[str, Any]:
     return payload
 
 
+def _observed_ticks(payload: dict[str, Any]) -> list[int]:
+    ticks = payload.get("observed_ticks")
+    if (
+        not isinstance(ticks, list)
+        or not ticks
+        or any(type(tick) is not int or tick < 0 for tick in ticks)
+        or ticks != sorted(set(ticks))
+    ):
+        raise KeyframeCandidateInferenceError(
+            "Candidate inference Artifact observed_ticks are invalid"
+        )
+    return ticks
+
+
 class KeyframeCandidateInferenceAdapter:
     """Derive evidence-only keyframe candidate intervals from accepted S0/S4.
 
@@ -132,6 +146,17 @@ class KeyframeCandidateInferenceAdapter:
         snapshots = tuple(artifacts.resolve_reference(ref) for ref in references)
         translations = _all_evidence(snapshots, TRANSLATION_MEDIA_TYPE, "S0 translation")
         similarities = _all_evidence(snapshots, SIMILARITY_MEDIA_TYPE, "S4 similarity")
+        observed_ticks = sorted(bindings)
+        _require_complete_observed_intervals(
+            "S0 translation",
+            [_translation_evidence(snapshot, identity_id, bindings) for snapshot in translations],
+            observed_ticks,
+        )
+        _require_complete_observed_intervals(
+            "S4 similarity",
+            [_similarity_evidence(snapshot, identity_id, bindings) for snapshot in similarities],
+            observed_ticks,
+        )
         candidates = [
             *(
                 candidate
@@ -294,6 +319,7 @@ class KeyframeCandidatePromotionAdapter:
             raise KeyframeCandidatePromotionError(
                 "Candidate inference identity does not match Motion Target Binding"
             )
+        observed_ticks = _observed_ticks(payload)
         by_id = {item["candidate_id"]: item for item in payload["candidates"]}
         if len(by_id) != len(payload["candidates"]):
             raise KeyframeCandidatePromotionError("Candidate identities must be unique")
@@ -314,6 +340,7 @@ class KeyframeCandidatePromotionAdapter:
             selected,
             ticks_per_second,
             request.base_revision_id,
+            observed_ticks,
         )
         animation_before = copy.deepcopy(request.document["animation"])
         expected_animation = _expected_animation(animation_before, tracks, ticks_per_second)
@@ -389,6 +416,7 @@ def verify_candidate_promotion_change(change: Any, resolved: dict[str, ArtifactS
     payload = read_candidate_inference(snapshot)
     if payload["temporal_identity_id"] != change.binding.get("temporal_identity_id"):
         raise ValueError("Candidate inference identity does not match Motion Target Binding")
+    observed_ticks = _observed_ticks(payload)
     if change.binding.get("target") != {"kind": "group", "group_id": change.group.get("id")}:
         raise ValueError("Motion Target Binding does not match captured Group")
     candidates = [
@@ -404,6 +432,7 @@ def verify_candidate_promotion_change(change: Any, resolved: dict[str, ArtifactS
         candidates,
         change.ticks_per_second,
         change.source_revision_id,
+        observed_ticks,
     )
     if tuple(change.authored_tracks) != tuple(expected):
         raise ValueError("Promoted keyframe candidate Tracks do not match inference evidence")
@@ -420,6 +449,7 @@ def _authored_tracks(
     selected: list[dict[str, Any]],
     ticks_per_second: int,
     source_revision_id: str,
+    observed_ticks: list[int],
 ) -> list[dict[str, Any]]:
     chains: dict[str, list[dict[str, Any]]] = {}
     for candidate in selected:
@@ -443,6 +473,10 @@ def _authored_tracks(
         )
         if not chain:
             continue
+        if chain[0]["source_tick"] != observed_ticks[0]:
+            raise KeyframeCandidatePromotionError(
+                "Promoted candidate chain must start at the identity's first observed tick"
+            )
         samples = _accumulate(property_name, chain, translate, scale)
         subject = {
             "policy_identity": PROMOTION_IDENTITY,
@@ -834,6 +868,35 @@ def _all_evidence(
             f"Candidate inference evidence {label} Artifacts must be unique"
         )
     return matches
+
+
+def _require_complete_observed_intervals(
+    label: str,
+    payloads: list[dict[str, Any]],
+    observed_ticks: list[int],
+) -> None:
+    """Require evidence for every consecutive interval of the identity.
+
+    Confidence is a property-level judgement over the identity's complete
+    observed chain, so a caller-selected evidence subset must never be read as
+    a full-chain SUPPORTED verdict.
+    """
+    expected = set(zip(observed_ticks[:-1], observed_ticks[1:], strict=True))
+    seen: set[tuple[int, int]] = set()
+    for payload in payloads:
+        for interval in _ordered_chain(payload["intervals"]):
+            pair = (interval["source_tick"], interval["target_tick"])
+            if pair in seen:
+                raise KeyframeCandidateInferenceError(
+                    f"{label} evidence repeats observed interval {pair}"
+                )
+            seen.add(pair)
+    if seen != expected:
+        raise KeyframeCandidateInferenceError(
+            "Candidate inference requires the complete S0/S4 evidence set; "
+            f"{label} must cover every observed interval of the identity; "
+            f"uncovered={sorted(expected - seen)} unexpected={sorted(seen - expected)}"
+        )
 
 
 def _accepted_reference(document: dict[str, Any], artifact_id: str) -> dict[str, Any]:

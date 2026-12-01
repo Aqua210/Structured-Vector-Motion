@@ -710,7 +710,7 @@ def _proposal(request, adapter, label, outputs, change, preview, parameters):
             dict.fromkeys(
                 [
                     *(item.artifact_id for item in outputs),
-                    *(item["id"] for item in change.source_references),
+                    *(item["id"] for item in change.references),
                 ]
             )
         ),

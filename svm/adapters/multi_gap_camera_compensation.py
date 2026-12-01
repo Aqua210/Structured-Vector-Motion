@@ -14,6 +14,7 @@ from .camera_compensation import (
     _compose,
     _id,
     _inverse,
+    _json,
     _one_standard_similarity,
     _one_standard_translation,
     _proposal,
@@ -23,6 +24,7 @@ from .camera_consensus import MEDIA_TYPE as CAMERA_CONSENSUS_MEDIA_TYPE
 from .camera_consensus import canonical_anchor_ids, one_camera_evidence
 from .multi_gap_observation import MEDIA_TYPE as MULTI_GAP_MEDIA_TYPE
 from .multi_gap_observation import read_multi_gap_policy
+from .temporal_correspondence import EVIDENCE_MEDIA_TYPE
 
 POLICY = "svm-multi-gap-camera-similarity-compensation@0.1"
 TRANSLATION_MEDIA_TYPE = (
@@ -198,7 +200,17 @@ class MultiGapCameraCompensatedMotionAdapter:
             raise MultiGapCompensationError(
                 "Multi-gap target identity must match policy and evidence"
             )
-        validate_identity(identities[0], sources)
+        provenance_ids = tuple(
+            sorted({item["evidence_artifact_id"] for item in identities[0]["provenance"]})
+        )
+        provenance_references = tuple(
+            _accepted_reference(request.document, item) for item in provenance_ids
+        )
+        provenance_snapshots = {
+            item.artifact_id: item
+            for item in (artifacts.resolve_reference(ref) for ref in provenance_references)
+        }
+        validate_identity(identities[0], sources, provenance_snapshots)
         outputs = tuple(
             artifacts.import_bytes(
                 canonical_bytes(payload),
@@ -222,6 +234,7 @@ class MultiGapCameraCompensatedMotionAdapter:
             copy.deepcopy(request.document.get("presentation", {})),
             request.base_revision_id,
             copy.deepcopy(identities[0]),
+            provenance_references=provenance_references,
         )
         return _proposal(
             request,
@@ -241,7 +254,50 @@ class MultiGapCameraCompensatedMotionAdapter:
         )
 
 
-def validate_identity(identity: dict, sources: tuple[ArtifactSnapshot, ...]) -> None:
+def _promoted_interval_pairs(
+    identity: dict, provenance_snapshots: dict[str, ArtifactSnapshot]
+) -> set[tuple[int, int]]:
+    pairs: set[tuple[int, int]] = set()
+    for record in identity["provenance"]:
+        snapshot = provenance_snapshots.get(record.get("evidence_artifact_id"))
+        if (
+            snapshot is None
+            or snapshot.kind != ArtifactKind.DERIVED
+            or snapshot.media_type != EVIDENCE_MEDIA_TYPE
+        ):
+            raise MultiGapCompensationError(
+                "Promoted interval evidence must be accepted R0 evidence"
+            )
+        try:
+            payload = _json(snapshot)
+        except ValueError as exc:
+            raise MultiGapCompensationError(
+                "Promoted interval evidence must be accepted R0 evidence"
+            ) from exc
+        candidates = [
+            item
+            for item in payload.get("candidates", [])
+            if item.get("candidate_id") == record.get("candidate_id")
+            and item.get("inference_id") == record.get("inference_id")
+        ]
+        if len(candidates) != 1:
+            raise MultiGapCompensationError("R1 provenance does not match an exact R0 candidate")
+        pair = (candidates[0].get("source_tick"), candidates[0].get("target_tick"))
+        if type(pair[0]) is not int or type(pair[1]) is not int:
+            raise MultiGapCompensationError("Promoted observed interval ticks are invalid")
+        pairs.add(pair)
+    if not pairs:
+        raise MultiGapCompensationError(
+            "Compensation requires at least one promoted observed interval"
+        )
+    return pairs
+
+
+def validate_identity(
+    identity: dict,
+    sources: tuple[ArtifactSnapshot, ...],
+    provenance_snapshots: dict[str, ArtifactSnapshot],
+) -> None:
     policy = read_multi_gap_policy(
         next(snapshot for snapshot in sources if snapshot.media_type == MULTI_GAP_MEDIA_TYPE)
     )
@@ -251,6 +307,15 @@ def validate_identity(identity: dict, sources: tuple[ArtifactSnapshot, ...]) -> 
     ):
         raise MultiGapCompensationError(
             "Multi-gap identity must have exactly the planned observed bindings"
+        )
+    promoted_pairs = _promoted_interval_pairs(identity, provenance_snapshots)
+    policy_pairs = set(
+        zip(policy["observed_ticks"][:-1], policy["observed_ticks"][1:], strict=True)
+    )
+    if promoted_pairs != policy_pairs:
+        raise MultiGapCompensationError(
+            "Compensation requires the complete S0/S4 interval set derived from "
+            "identity provenance; subset evidence is rejected"
         )
     bindings = {binding["tick"]: binding["observation_id"] for binding in identity["bindings"]}
     for gap in policy["gaps"]:
@@ -301,7 +366,24 @@ def verify_multi_gap_compensation_change(
         anchor["id"] for anchor in change.anchor_entities
     ]:
         raise MultiGapCompensationError("Multi-gap compensation requires every consensus anchor")
-    validate_identity(change.temporal_identity, sources)
+    identity = change.temporal_identity
+    provenance_ids = tuple(
+        sorted({item["evidence_artifact_id"] for item in identity["provenance"]})
+    )
+    captured_provenance_ids = tuple(
+        sorted(reference["id"] for reference in change.provenance_references)
+    )
+    if captured_provenance_ids != provenance_ids or len(change.provenance_references) != len(
+        provenance_ids
+    ):
+        raise MultiGapCompensationError(
+            "Multi-gap compensation must capture the complete R1 provenance"
+        )
+    validate_identity(
+        identity,
+        sources,
+        {item: resolved[item] for item in provenance_ids},
+    )
     if len(change.evidence_references) != 2:
         raise MultiGapCompensationError("Multi-gap compensation requires exactly two outputs")
     for reference, payload, component, media in zip(

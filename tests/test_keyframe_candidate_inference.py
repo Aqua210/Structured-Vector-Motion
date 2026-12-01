@@ -65,7 +65,7 @@ from svm.adapters import (
 )
 from svm.adapters.temporal_correspondence import OBSERVATION_MEDIA_TYPE_V2
 from svm.change_authority import change_authority, known_change_actions
-from svm.evaluator import canonical_bytes
+from svm.evaluator import DocumentError, canonical_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
 GROUP_ID = "group:" + "1" * 64
@@ -448,6 +448,72 @@ class KeyframeCandidateInferenceTest(unittest.TestCase):
         self.assertEqual(self.store_state(), before)
         self.assertEqual(self.store.get_document(self.store.head)["animation"]["content"], [])
 
+    def test_subset_s0_s4_evidence_is_rejected(self) -> None:
+        # spec/62 Confidence judges each property over every observed interval
+        # of the identity. Evidence for only (0, 24) must never be reported as
+        # a full-chain SUPPORTED verdict.
+        before = self.store_state()
+        request = AdapterRequest.from_store(
+            self.store,
+            self.store.head,
+            ("document",),
+            artifact_ids=(
+                self.fixture.s0_ids[(0, 24)],
+                self.fixture.s4_ids[(0, 24)],
+            ),
+            options={"temporal_identity_id": self.identity_id},
+        )
+        with self.assertRaisesRegex(KeyframeCandidateInferenceError, "complete S0/S4 evidence set"):
+            KeyframeCandidateInferenceAdapter().propose(request, self.artifacts)
+        self.assertEqual(self.store_state(), before)
+        self.assertEqual(self.store.get_document(self.store.head)["animation"]["content"], [])
+
+    def test_interval_skipping_bound_tick_is_rejected(self) -> None:
+        # spec/62 Observed-tick discipline: 0 -> 48 skips the bound tick 24.
+        # Even when the full per-interval evidence is also supplied, an
+        # overlapping skip interval is not an observed interval of the identity.
+        original = self.artifacts.get(self.fixture.s0_ids[(0, 24)])
+        payload = json.loads(original.content)
+        interval = dict(payload["intervals"][0])
+        interval.pop("interval_id", None)
+        interval["target_tick"] = 48
+        interval["target_observation_id"] = "observation:c"
+        payload["intervals"][0] = {
+            "interval_id": "observed-motion-interval:"
+            + hashlib.sha256(canonical_bytes(interval)).hexdigest(),
+            **interval,
+        }
+        forged = self.artifacts.import_bytes(
+            canonical_bytes(payload),
+            media_type=original.media_type,
+            kind=original.kind,
+            provenance=original.provenance,
+        )
+        self.store.commit(
+            self.store.head,
+            Transaction(
+                "transaction:accept-forged-skip-s0-evidence",
+                (AppendReferencesChange((forged.document_reference(),)),),
+            ),
+        )
+        before = self.store_state()
+        request = AdapterRequest.from_store(
+            self.store,
+            self.store.head,
+            ("document",),
+            artifact_ids=(
+                self.fixture.s0_ids[(0, 24)],
+                self.fixture.s0_ids[(24, 48)],
+                forged.artifact_id,
+                self.fixture.s4_ids[(0, 24)],
+                self.fixture.s4_ids[(24, 48)],
+            ),
+            options={"temporal_identity_id": self.identity_id},
+        )
+        with self.assertRaisesRegex(KeyframeCandidateInferenceError, "complete S0/S4 evidence set"):
+            KeyframeCandidateInferenceAdapter().propose(request, self.artifacts)
+        self.assertEqual(self.store_state(), before)
+
     def test_interval_spanning_missing_tick_without_break_is_rejected(self) -> None:
         before = self.store_state()
         request = self.inference_request(
@@ -520,6 +586,53 @@ class KeyframeCandidateInferenceTest(unittest.TestCase):
         self.assertEqual(self.store_state(), before)
         self.assertEqual(self.store.get_document(self.store.head)["animation"]["content"], [])
 
+    def test_promotion_requires_chain_to_start_at_first_observed_tick(self) -> None:
+        # spec/62 Explicit promotion: the static baseline is the pose at the
+        # identity's first observed tick. A later-starting chain would silently
+        # reinterpret the baseline at tick 24 and lose the first accumulation.
+        inference_id = self.accept_inference()
+        candidates = [
+            item
+            for item in self.candidates_of(inference_id)
+            if item["status"] == "SUPPORTED" and item["source_tick"] == 24
+        ]
+        self.assertEqual(len(candidates), 3)
+        before = self.store_state()
+        with self.assertRaisesRegex(KeyframeCandidatePromotionError, "first observed tick"):
+            KeyframeCandidatePromotionAdapter().propose(
+                self.promotion_request(inference_id, [item["candidate_id"] for item in candidates]),
+                self.artifacts,
+            )
+        self.assertEqual(self.store_state(), before)
+        self.assertEqual(self.store.get_document(self.store.head)["animation"]["content"], [])
+
+    def test_verify_rejects_stale_group_or_binding(self) -> None:
+        # spec/62 Explicit promotion: the Verify Change re-checks the captured
+        # Motion Target Binding and Group baseline before applying.
+        inference_id = self.accept_inference()
+        candidates = [
+            item for item in self.candidates_of(inference_id) if item["status"] == "SUPPORTED"
+        ]
+        promotion = KeyframeCandidatePromotionAdapter().propose(
+            self.promotion_request(inference_id, [item["candidate_id"] for item in candidates]),
+            self.artifacts,
+        )
+        verify = promotion.transaction.changes[-1]
+        stale_group = copy.deepcopy(self.store.get_document(self.store.head))
+        group = next(item for item in stale_group["groups"] if item["id"] == GROUP_ID)
+        group["transform"]["translate"] = [7, 9]
+        with self.assertRaisesRegex(DocumentError, "STALE_GROUP"):
+            verify.apply(stale_group)
+        stale_binding = copy.deepcopy(self.store.get_document(self.store.head))
+        binding = next(
+            item
+            for item in stale_binding["motion_target_bindings"]
+            if item["id"] == self.binding_id
+        )
+        binding["target"]["group_id"] = "group:" + "2" * 64
+        with self.assertRaisesRegex(DocumentError, "STALE_MOTION_TARGET_BINDING"):
+            verify.apply(stale_binding)
+
     def test_inference_is_evidence_only(self) -> None:
         before = self.store_state()
         baseline = before[1]
@@ -531,6 +644,7 @@ class KeyframeCandidateInferenceTest(unittest.TestCase):
         accepted = self.store.get_document(revision.revision_id)
         inference_id = proposal.preview_artifacts[0].artifact_id
         self.assertIn(inference_id, {item["id"] for item in accepted["references"]})
+        self.assertEqual(len(accepted["references"]), len(baseline["references"]) + 1)
         self.assertEqual(len(self.store.revisions), before[2] + 1)
         self.assertEqual(set(accepted.keys()), set(baseline.keys()))
         for section in baseline:

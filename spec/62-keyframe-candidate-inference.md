@@ -73,6 +73,13 @@ caller; inference does not discover visibility.
 
 Confidence is a property judgement, not Document state.
 
+Confidence is judged over the identity's complete observed chain. The submitted
+S0/S4 evidence SHALL cover every consecutive observed-tick interval of the
+identity for the corresponding property. Evidence that covers only a subset,
+repeats an interval, or contains an interval that skips a bound tick SHALL
+reject before any candidate is emitted; a partial chain is never reported as
+`SUPPORTED`.
+
 - `translate.x` / `translate.y` are `SUPPORTED` iff the per-tick velocity
   `value / (target_tick − source_tick)` is identical across every observed
   interval of that property in the identity; otherwise `UNCERTAIN`.
@@ -92,7 +99,10 @@ Artifact, one explicit `motion_target_binding_id`, an explicit non-empty unique
 
 Only `SUPPORTED` candidates may be promoted. Selected candidates SHALL form one
 ordered contiguous chain per property, anchored to the bound Group's static
-`transform` baseline:
+`transform` baseline. Each selected property chain SHALL begin at the identity's
+first observed tick: the static baseline is the pose at that tick, and a
+later-starting chain SHALL reject rather than reinterpret the baseline at a
+later pose.
 
 - `translate.x` / `translate.y` accumulate `dx` / `dy` from the baseline;
 - `scale` accumulates interval ratios from the baseline scale.
@@ -103,6 +113,15 @@ authority only: `CreateGroupTransformTrackChange`, `AddKeyframeChange`, and one
 Binding, Group baseline, animation-before, and expected animation for atomic
 stale rejection. No JSON is mutated directly and no unregistered Change type
 participates.
+
+Staleness is enforced at two boundaries: `ProposalAcceptor` rejects a Proposal
+whose base Revision is not head with `does not match head`, and
+`VerifyKeyframeCandidatePromotionChange` re-checks the captured Motion Target
+Binding, Group baseline, and animation-before with `STALE_*` errors. Unlike
+`spec/29`, promotion records no source Document hash: the inference Artifact is
+content-addressed, the Change carries the exact snapshots it verifies, and head
+equality is the primary guard. This keeps the atomic promotion transaction free
+of redundant Document digests while preserving stale rejection.
 
 Promoted Tracks carry provenance `type: KeyframeCandidateTrack` with
 `authoring_identity: svm-keyframe-candidate-promotion@0.1`, the binding ID, the
@@ -122,6 +141,15 @@ evidence lineage and is a Proposal generator, never an acceptance authority.
   and base staleness before applying.
 - **INV-TXN-001** — inference attachment is one atomic Change; promotion is one
   atomic Transaction whose failure leaves no Track, Keyframe, or Revision.
+- **INV-TIME-003** — candidate ticks are explicit integers and promotion
+  records an explicit integer `ticks_per_second` Timebase.
+- **INV-TIME-004** — promotion creates new Track and Keyframe identity and
+  never changes existing Entity, Operation, Track, or Keyframe identity.
+- **INV-TIME-007** — promoted Group Transform Tracks sample only the recorded
+  Group Transform property; they never rewrite `origin` or member-local state.
+- **INV-TIME-011** — R0 correspondence remains a hypothesis until explicit R1
+  promotion; candidates are evidence, not identity, and promotion requires an
+  explicit user selection.
 
 Red lines:
 
@@ -179,6 +207,18 @@ constant interval scale ratio `1.5`.
 9. Advancing head with an unrelated Group edit after a promotion Proposal was
    built rejects promotion with `does not match head`; head, Document, and
    Revision count are unchanged and `animation.content` stays empty.
+10. Submitting only the `(0, 24)` S0 and S4 Artifacts while the identity binds
+    `{0, 24, 48}` rejects with a `complete S0/S4 evidence set` error and leaves
+    the Document and Revision count unchanged.
+11. Selecting only the `(24, 48)` `SUPPORTED` candidates rejects promotion with
+    a `first observed tick` error and leaves the Document unchanged; the static
+    baseline is never reinterpreted at tick 24.
+12. Applying the promotion Verify Change to a Document whose Group baseline or
+    Motion Target Binding changed rejects with `STALE_GROUP` or
+    `STALE_MOTION_TARGET_BINDING` before any Track is created.
+13. An accepted S0 interval `(0, 48)` that skips bound tick 24 rejects with a
+    `complete S0/S4 evidence set` error even when the complete per-interval
+    evidence is also supplied.
 
 Explicitly unsupported: automatic keyframe density choice, easing or
 non-linear candidate curves, rotation candidates, overshoot/deformation

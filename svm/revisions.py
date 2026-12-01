@@ -1176,6 +1176,11 @@ class AttachSparseCompensatedMotionChange(AttachMultiAnchorCameraEvidenceChange)
 @dataclass(frozen=True)
 class AttachMultiGapCompensatedMotionChange(AttachMultiAnchorCameraEvidenceChange):
     temporal_identity: dict[str, Any]
+    provenance_references: tuple[dict[str, Any], ...]
+
+    @property
+    def references(self) -> tuple[dict[str, Any], ...]:
+        return (*super().references, *self.provenance_references)
 
     def apply(self, document: dict[str, Any]) -> None:
         identities = [
@@ -1185,6 +1190,12 @@ class AttachMultiGapCompensatedMotionChange(AttachMultiAnchorCameraEvidenceChang
         ]
         if identities != [self.temporal_identity]:
             raise DocumentError("STALE_TEMPORAL_IDENTITY: multi-gap compensation source changed")
+        accepted = {item["id"]: item for item in document["references"]}
+        if any(
+            accepted.get(reference.get("id")) != reference
+            for reference in self.provenance_references
+        ):
+            raise DocumentError("Multi-gap compensation requires accepted R1 provenance")
         super().apply(document)
 
 

@@ -31,6 +31,7 @@ from svm.adapters import (
     ObservedTranslationMotionAdapter,
     SVGGeometryOccurrenceAdapter,
     TemporalCorrespondenceAdapter,
+    TemporalIdentityPromotionAdapter,
     TemporalMotionTargetBindingAdapter,
 )
 from svm.adapters.camera_compensation import (
@@ -285,9 +286,9 @@ def author(state):
     return proposals
 
 
-def primitive_evidence(store, artifacts, pairs, *, ambiguous=False):
+def primitive_evidence(store, artifacts, pairs, *, ambiguous=False, tick_ids=None):
     correspondence_ids, inference_ids = [], []
-    tick_ids = {tick: f"observation:tick-{tick}" for pair in pairs for tick in pair}
+    tick_ids = tick_ids or {tick: f"observation:tick-{tick}" for pair in pairs for tick in pair}
     for source_tick, target_tick in pairs:
         primitive = {
             "observation_id": tick_ids[source_tick],
@@ -397,6 +398,7 @@ class MultiGapSparseEvidenceTest(unittest.TestCase):
         self.assertNotIn(12, [item["tick"] for item in identity["bindings"]])
         self.assertNotIn(36, [item["tick"] for item in identity["bindings"]])
         self.assertEqual(len(identity["provenance"]), 2)
+        # The S10D v0.1 reader documents only ValueError; it must reject v0.2.
         with self.assertRaises(ValueError):
             read_sparse_policy(state.artifacts.get(state.policy_id))
 
@@ -604,6 +606,45 @@ class MultiGapSparseEvidenceTest(unittest.TestCase):
             ProposalAcceptor().accept(store, wrong_proposal, artifacts)
         self.assert_unchanged(store, before)
 
+    def test_subset_s0_s4_evidence_is_rejected(self):
+        state = prepare()
+        store, artifacts = state.store, state.artifacts
+        identity = next(
+            item
+            for item in store.get_document(store.head)["temporal_identities"]
+            if item["id"] == state.identity_id
+        )
+        bindings = {item["tick"]: item["observation_id"] for item in identity["bindings"]}
+        extra_correspondences, extra_inferences = primitive_evidence(
+            store,
+            artifacts,
+            ((0, 48),),
+            tick_ids={0: bindings[0], 48: bindings[48]},
+        )
+        extra = TemporalIdentityPromotionAdapter().propose(
+            request(
+                store,
+                artifact_ids=extra_correspondences,
+                options={"inference_ids": extra_inferences},
+            ),
+            artifacts,
+        )
+        ProposalAcceptor().accept(store, extra, artifacts)
+        before = (store.head, store.get_document(store.head))
+        with self.assertRaisesRegex(
+            MultiGapCompensationError,
+            "complete S0/S4 interval set derived from identity provenance",
+        ):
+            MultiGapCameraCompensatedMotionAdapter().propose(
+                request(
+                    store,
+                    artifact_ids=state.inputs,
+                    options=state.options,
+                ),
+                artifacts,
+            )
+        self.assert_unchanged(store, before)
+
     def test_second_or_different_gap_policy_for_one_identity_rejects(self):
         base, _ = documents()
         store, artifacts = RevisionStore.create(base), ArtifactStore()
@@ -658,6 +699,7 @@ class MultiGapSparseEvidenceTest(unittest.TestCase):
             canonical_bytes({"schema_version": "svm-multi-gap-observation-policy-0.2"}),
             media_type=MULTI_GAP_POLICY_MEDIA_TYPE,
         )
+        # The S10D v0.1 reader documents only ValueError; it must reject v0.2.
         with self.assertRaises(ValueError):
             read_sparse_policy(legacy)
 
