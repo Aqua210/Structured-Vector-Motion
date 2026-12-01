@@ -59,7 +59,8 @@ def setUpModule():
 def tearDownModule():
     if SCRATCH is not None:
         shutil.rmtree(SCRATCH, ignore_errors=True)
-    shutil.rmtree(REPO_ROOT.parent / ".svm-pr3-hardening-scratch", ignore_errors=True)
+    # Remove only this module's unique mkdtemp directory. The shared fallback
+    # parent may pre-exist or contain files owned by another process.
 
 
 def ascii_scratch(prefix: str) -> Path:
