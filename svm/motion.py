@@ -198,8 +198,14 @@ def _validate_track_provenance(
         and target_key[0] == "group"
         and target_key[2] == "rotation_degrees"
     )
+    candidate = (
+        provenance.get("type") == "KeyframeCandidateTrack"
+        and provenance.get("authoring_identity") == "svm-keyframe-candidate-promotion@0.1"
+        and target_key[0] == "group"
+        and target_key[2] in {"translate.x", "translate.y", "scale"}
+    )
     if (
-        not (translation or scale or rotation)
+        not (translation or scale or rotation or candidate)
         or not isinstance(provenance.get("motion_target_binding_id"), str)
         or not provenance["motion_target_binding_id"].startswith("motion-target-binding:")
         or not isinstance(provenance.get("evidence_artifact_id"), str)

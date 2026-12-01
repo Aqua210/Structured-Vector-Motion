@@ -939,6 +939,65 @@ class AttachSparseObservationPolicyChange:
             document["references"].append(copy.deepcopy(self.evidence_reference))
 
 
+SPARSE_OBSERVATION_POLICY_MEDIA_TYPES = frozenset(
+    {
+        "application/vnd.svm.sparse-observation-policy+json;version=0.1",
+        "application/vnd.svm.sparse-observation-policy+json;version=0.2",
+    }
+)
+
+
+@dataclass(frozen=True)
+class AttachMultiGapObservationPolicyChange:
+    """Record an explicit configured-N multi-gap policy after R1 promotion."""
+
+    evidence_reference: dict[str, Any]
+    correspondence_references: tuple[dict[str, Any], ...]
+    observation_references: tuple[dict[str, Any], ...]
+    expected_tick_schedule: list[int]
+    missing_ticks: list[int]
+    max_missing_occurrences: int
+    inference_ids: tuple[str, ...]
+    temporal_identity: dict[str, Any]
+    source_revision_id: str
+
+    @property
+    def references(self) -> tuple[dict[str, Any], ...]:
+        return (
+            self.evidence_reference,
+            *self.correspondence_references,
+            *self.observation_references,
+        )
+
+    def apply(self, document: dict[str, Any]) -> None:
+        identities = [
+            item
+            for item in document.get("temporal_identities", [])
+            if item["id"] == self.temporal_identity["id"]
+        ]
+        if identities != [self.temporal_identity]:
+            raise DocumentError("Multi-gap policy Temporal Identity does not match promotion")
+        accepted = {reference["id"]: reference for reference in document["references"]}
+        for reference in (
+            *self.correspondence_references,
+            *self.observation_references,
+        ):
+            if accepted.get(reference["id"]) != reference:
+                raise DocumentError("Multi-gap policy requires accepted gap evidence")
+        for reference in accepted.values():
+            if (
+                reference.get("media_type") in SPARSE_OBSERVATION_POLICY_MEDIA_TYPES
+                and reference["id"] != self.evidence_reference["id"]
+            ):
+                previous = reference.get("import_metadata", {}).get("provenance", {})
+                if previous.get("temporal_identity_id") == self.temporal_identity["id"]:
+                    raise DocumentError(
+                        "Multi-gap policy rejects a second or different gap policy for one identity"
+                    )
+        if self.evidence_reference["id"] not in accepted:
+            document["references"].append(copy.deepcopy(self.evidence_reference))
+
+
 @dataclass(frozen=True)
 class AttachObservedMotionEvidenceChange:
     """Attach verified observation motion without creating animation state."""
@@ -1111,6 +1170,21 @@ class AttachSparseCompensatedMotionChange(AttachMultiAnchorCameraEvidenceChange)
         ]
         if identities != [self.temporal_identity]:
             raise DocumentError("STALE_TEMPORAL_IDENTITY: sparse compensation source changed")
+        super().apply(document)
+
+
+@dataclass(frozen=True)
+class AttachMultiGapCompensatedMotionChange(AttachMultiAnchorCameraEvidenceChange):
+    temporal_identity: dict[str, Any]
+
+    def apply(self, document: dict[str, Any]) -> None:
+        identities = [
+            item
+            for item in document.get("temporal_identities", [])
+            if item["id"] == self.temporal_identity["id"]
+        ]
+        if identities != [self.temporal_identity]:
+            raise DocumentError("STALE_TEMPORAL_IDENTITY: multi-gap compensation source changed")
         super().apply(document)
 
 
@@ -1350,6 +1424,63 @@ class VerifyObservedRotationTrackSourceChange:
         actual["provenance"] = copy.deepcopy(provenance)
         if document["animation"] != self.expected_animation:
             raise DocumentError("Observed rotation Track does not match verified evidence")
+
+
+@dataclass(frozen=True)
+class VerifyKeyframeCandidatePromotionChange:
+    """Verify promoted keyframe candidates and mark created Tracks as trusted."""
+
+    evidence_reference: dict[str, Any]
+    binding: dict[str, Any]
+    group: dict[str, Any]
+    source_revision_id: str
+    ticks_per_second: int
+    promoted_candidate_ids: tuple[str, ...]
+    authored_tracks: tuple[dict[str, Any], ...]
+    animation_before: dict[str, Any]
+    expected_animation: dict[str, Any]
+
+    @property
+    def references(self) -> tuple[dict[str, Any], ...]:
+        return (self.evidence_reference,)
+
+    def apply(self, document: dict[str, Any]) -> None:
+        if (
+            next(
+                (
+                    item
+                    for item in document.get("references", [])
+                    if item.get("id") == self.evidence_reference.get("id")
+                ),
+                None,
+            )
+            != self.evidence_reference
+        ):
+            raise DocumentError("Keyframe candidate inference evidence must already be accepted")
+        bindings = [
+            item
+            for item in document.get("motion_target_bindings", [])
+            if item.get("id") == self.binding.get("id")
+        ]
+        groups = [
+            item for item in document.get("groups", []) if item.get("id") == self.group.get("id")
+        ]
+        if len(bindings) != 1 or bindings[0] != self.binding:
+            raise DocumentError("STALE_MOTION_TARGET_BINDING: candidate promotion target changed")
+        if len(groups) != 1 or groups[0] != self.group:
+            raise DocumentError("STALE_GROUP: candidate promotion baseline changed")
+        by_id = {item.get("id"): item for item in document["animation"]["content"]}
+        for authored in self.authored_tracks:
+            expected = copy.deepcopy(authored)
+            provenance = expected.pop("provenance", None)
+            actual = by_id.get(authored.get("id"))
+            if actual is None or actual != expected or not isinstance(provenance, dict):
+                raise DocumentError(
+                    "Promoted keyframe candidate Track does not match verified evidence"
+                )
+            actual["provenance"] = copy.deepcopy(provenance)
+        if document["animation"] != self.expected_animation:
+            raise DocumentError("Promoted keyframe candidate animation is inconsistent")
 
 
 @dataclass(frozen=True)

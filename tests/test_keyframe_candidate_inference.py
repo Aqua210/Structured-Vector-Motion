@@ -1,38 +1,32 @@
-"""Failing tests for Keyframe Candidate Inference v0 (spec/62).
+"""Executable proof for Keyframe Candidate Inference v0.1 (spec/62).
 
-These tests are written before the implementation exists (fail-first CI line).
-``spec/62`` has not landed in the repository yet, so the contract encoded here
-is distilled from the dispatch requirements plus the frozen neighbor specs
-(24/35/36/37/39/41/43/55/61). When spec/62 lands, deliberately adjust any
-criterion that differs in the same change as the specification.
+The fixture is built only from frozen adapters over
+``examples/022-group-transform.svm.json``: two observed intervals ``(0, 24)``
+and ``(24, 48)`` with constant per-tick displacement ``(10, 6)`` and constant
+interval scale ratio ``1.5``.
 
-Inferred contract under test:
+Contract under test, by spec/62 section:
 
-* ``KeyframeCandidateInferenceAdapter`` (exported from ``svm.adapters``)
-  consumes the accepted evidence set of one Temporal Identity — S0 observed
-  translation Artifacts and S4 observed similarity/scale Artifacts — and
-  derives one keyframe candidate interval per evidence interval and property
-  (``translate.x``/``translate.y`` from S0, ``scale`` from S4). It emits one
-  DERIVED, content-addressed candidate-inference Artifact. It is
-  evidence-only: it never touches Track, Keyframe, or animation state.
-* Candidate endpoint ticks must lie in the identity's observed tick set
-  (exactly the R1 binding ticks); an interval endpoint outside that set
-  rejects with an "observed tick" error before deeper provenance checks.
-* With an explicitly declared ``expected_tick_schedule`` and ``missing_ticks``,
-  a candidate interval that spans a missing tick without being broken there
-  rejects with a "missing tick" error. Missing is not an observation.
-* Confidence per the inferred spec/62 criteria: a constant per-tick
-  translation velocity chain marks its translate candidates SUPPORTED, and a
-  constant per-interval scale ratio chain marks its scale candidates
-  SUPPORTED. Every candidate carries its source Artifact ID chain:
-  evidence -> R0 correspondence -> raw observation.
-* Determinism: re-running the inference over an equivalent accepted state
-  produces the identical Artifact ID (INV-REF-001/002).
-* ``KeyframeCandidatePromotionAdapter`` promotes an explicitly selected
-  SUPPORTED candidate set into persistent Tracks through the registered
-  Change authority path (spec/24 authoring semantics, closed-world Changes
-  only). Promotion from stale evidence rejects atomically: Document, Track,
-  Keyframe, and Revision sets stay identical to the pre-call state.
+* Status and boundary — inference is evidence-only: acceptance appends one
+  DERIVED inference Artifact to ``references`` and every other Document
+  section, including ``animation.content``, is unchanged.
+* Identity — ``candidate_id`` is the canonical hash of property, endpoint
+  ticks, Temporal Identity ID, value, and the ``source_artifact_ids`` chain
+  ``(evidence, R0 correspondence, raw observation)``.
+* Observed-tick discipline — endpoint ticks must lie in the identity's exact
+  binding tick set (``observed tick`` error); ``expected_tick_schedule`` and
+  ``missing_ticks`` SHALL be supplied together; an interval spanning a
+  declared missing tick rejects with a ``missing tick`` error.
+* Confidence — ``translate.x``/``translate.y`` are SUPPORTED iff per-tick
+  velocity is constant across every observed interval; ``scale`` is
+  SUPPORTED iff every contributing S4 interval is SUPPORTED with one constant
+  interval ratio.
+* Explicit promotion — only explicitly selected SUPPORTED candidates are
+  promoted, anchored to the bound Group's static ``transform`` baseline,
+  through the registered Change authority only (Create/Add/Verify); a stale
+  promotion rejects atomically.
+* Invariants and red lines — INV-REF-001/002 determinism, INV-PROP-001/002
+  proposal discipline, INV-TXN-001 atomicity; evidence is not authorization.
 """
 
 from __future__ import annotations
@@ -58,24 +52,17 @@ from svm import (
     SetGroupTransformChange,
     Transaction,
 )
-
-try:
-    from svm.adapters import (
-        KeyframeCandidateInferenceAdapter,  # pyright: ignore[reportAttributeAccessIssue]
-        KeyframeCandidateInferenceError,
-        KeyframeCandidatePromotionAdapter,
-        ObservedSimilarityMotionAdapter,
-        ObservedTranslationMotionAdapter,
-        TemporalCorrespondenceAdapter,
-        TemporalIdentityPromotionAdapter,
-        TemporalMotionTargetBindingAdapter,
-    )
-except ImportError as exc:
-    # The keyframe candidate inference adapter slice is not implemented yet.
-    # Skip the whole module instead of failing test discovery for every suite.
-    raise unittest.SkipTest(
-        f"KeyframeCandidateInference adapter is not implemented yet: {exc}"
-    ) from exc
+from svm.adapters import (
+    KeyframeCandidateInferenceAdapter,
+    KeyframeCandidateInferenceError,
+    KeyframeCandidatePromotionAdapter,
+    KeyframeCandidatePromotionError,
+    ObservedSimilarityMotionAdapter,
+    ObservedTranslationMotionAdapter,
+    TemporalCorrespondenceAdapter,
+    TemporalIdentityPromotionAdapter,
+    TemporalMotionTargetBindingAdapter,
+)
 from svm.adapters.temporal_correspondence import OBSERVATION_MEDIA_TYPE_V2
 from svm.change_authority import change_authority, known_change_actions
 from svm.evaluator import canonical_bytes
@@ -87,8 +74,8 @@ TPS = 24
 # The observation chain covers exactly the ticks {0, 24, 48}. Every observed
 # interval displaces the bounds center by exactly (10, 6) per 24 ticks
 # (linear translation), and scales the landmarks by exactly 1.5 per 24
-# ticks (smooth scale). Both properties therefore satisfy the inferred
-# spec/62 SUPPORTED criteria over the whole observed tick chain.
+# ticks (smooth scale). Both properties therefore satisfy the spec/62
+# Confidence SUPPORTED criteria over the whole observed tick chain.
 POINTS: dict[int, list[list[float]]] = {
     0: [[10.0, 10.0], [20.0, 10.0], [10.0, 20.0]],
     24: [[17.5, 13.5], [32.5, 13.5], [17.5, 28.5]],
@@ -472,6 +459,28 @@ class KeyframeCandidateInferenceTest(unittest.TestCase):
         self.assertEqual(self.store_state(), before)
         self.assertEqual(self.store.get_document(self.store.head)["animation"]["content"], [])
 
+    def test_partial_gap_declaration_is_rejected(self) -> None:
+        # spec/62 Observed-tick discipline: expected_tick_schedule and
+        # missing_ticks SHALL be supplied together.
+        before = self.store_state()
+        with self.assertRaisesRegex(
+            KeyframeCandidateInferenceError,
+            "both expected_tick_schedule and missing_ticks",
+        ):
+            KeyframeCandidateInferenceAdapter().propose(
+                self.inference_request(expected_tick_schedule=[0, 12, 24, 36, 48]),
+                self.artifacts,
+            )
+        with self.assertRaisesRegex(
+            KeyframeCandidateInferenceError,
+            "both expected_tick_schedule and missing_ticks",
+        ):
+            KeyframeCandidateInferenceAdapter().propose(
+                self.inference_request(missing_ticks=[12]), self.artifacts
+            )
+        self.assertEqual(self.store_state(), before)
+        self.assertEqual(self.store.get_document(self.store.head)["animation"]["content"], [])
+
     def test_stale_evidence_promotion_is_rejected_atomically(self) -> None:
         inference_id = self.accept_inference()
         candidates = [
@@ -488,6 +497,28 @@ class KeyframeCandidateInferenceTest(unittest.TestCase):
         self.assertEqual(self.store_state(), before)
         document = self.store.get_document(self.store.head)
         self.assertEqual(document["animation"]["content"], [])
+
+    def test_promotion_rejects_empty_or_duplicate_candidate_selection(self) -> None:
+        # spec/62 Explicit promotion: candidate_ids SHALL be an explicit
+        # non-empty unique selection.
+        inference_id = self.accept_inference()
+        candidate_id = [
+            item["candidate_id"]
+            for item in self.candidates_of(inference_id)
+            if item["status"] == "SUPPORTED"
+        ][0]
+        before = self.store_state()
+        with self.assertRaisesRegex(KeyframeCandidatePromotionError, "non-empty unique"):
+            KeyframeCandidatePromotionAdapter().propose(
+                self.promotion_request(inference_id, []), self.artifacts
+            )
+        with self.assertRaisesRegex(KeyframeCandidatePromotionError, "non-empty unique"):
+            KeyframeCandidatePromotionAdapter().propose(
+                self.promotion_request(inference_id, [candidate_id, candidate_id]),
+                self.artifacts,
+            )
+        self.assertEqual(self.store_state(), before)
+        self.assertEqual(self.store.get_document(self.store.head)["animation"]["content"], [])
 
     def test_inference_is_evidence_only(self) -> None:
         before = self.store_state()
