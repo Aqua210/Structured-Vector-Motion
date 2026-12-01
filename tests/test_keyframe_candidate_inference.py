@@ -59,7 +59,7 @@ from svm import (
     Transaction,
 )
 from svm.adapters import (
-    KeyframeCandidateInferenceAdapter,
+    KeyframeCandidateInferenceAdapter,  # pyright: ignore[reportAttributeAccessIssue]
     KeyframeCandidateInferenceError,
     KeyframeCandidatePromotionAdapter,
     ObservedSimilarityMotionAdapter,

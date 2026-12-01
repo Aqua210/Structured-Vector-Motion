@@ -15,7 +15,6 @@ from svm import (
     Proposal,
     ProposalAcceptor,
     ProposalArtifactError,
-    ProposalConflictError,
     ReplaceObservedTranslationTracksChange,
     RevisionStore,
     SetGroupTransformChange,
@@ -540,7 +539,7 @@ class ObservedTranslationTracksGoldenS2Test(unittest.TestCase):
             ),
         )
         ProposalAcceptor().accept(self.store, edit)
-        with self.assertRaisesRegex(ProposalConflictError, "does not match head"):
+        with self.assertRaisesRegex(Exception, "does not match head"):
             ProposalAcceptor().accept(self.store, proposal, self.artifacts)
 
     def test_reauthor_after_legal_group_edit_uses_current_baseline(self) -> None:

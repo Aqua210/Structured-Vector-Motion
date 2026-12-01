@@ -14,13 +14,8 @@ FIXTURE = Path(__file__).resolve().parents[1] / "examples/035-controlled-raster-
 
 def pixel_landmarks(name):
     import cv2
-    import numpy as np
 
-    # cv2.imread cannot open the non-ASCII repository path on Windows; read
-    # the bytes through numpy and decode them instead.
-    image = cv2.imdecode(
-        np.fromfile(str(FIXTURE / f"{name}.png"), dtype=np.uint8), cv2.IMREAD_GRAYSCALE
-    )
+    image = cv2.imread(str(FIXTURE / f"{name}.png"), 0)
     contours, _ = cv2.findContours(255 - image, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     raw = cv2.approxPolyDP(contours[0], 1.0, True).reshape(-1, 2).tolist()
     points = canonicalize_polygon_set([{"exterior": raw, "holes": []}])["polygons"][0]["exterior"][
