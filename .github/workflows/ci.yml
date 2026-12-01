@@ -42,6 +42,9 @@ jobs:
       - name: Run tests
         run: python -m unittest discover -s tests -v
 
+      - name: Run Armor validation research tests
+        run: python -m unittest -v research.studio-motion-reconstruction.test_armor_validation
+
       - name: Smoke-test installed CLI
         run: svm validate examples/001-head-basic.svm.json
 
