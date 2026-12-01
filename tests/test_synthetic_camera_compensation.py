@@ -23,6 +23,7 @@ from svm.adapters import (
     CameraCompensationError,
     ObservedCameraSimilarityAdapter,
     ObservedRotationTracksAdapter,
+    ObservedRotationTracksError,
     ObservedScaleTracksAdapter,
     ObservedSimilarityMotionAdapter,
     ObservedTranslationMotionAdapter,
@@ -388,7 +389,7 @@ class SyntheticCameraCompensationTest(unittest.TestCase):
 
     def test_forgery_missing_binding_and_stale_state_fail_atomically(self) -> None:
         state = produce_compensated(accept_compensation=False)
-        with self.assertRaisesRegex(Exception, "Binding"):
+        with self.assertRaisesRegex(ObservedRotationTracksError, "Binding"):
             ObservedRotationTracksAdapter().propose(
                 request(
                     state["store"],
