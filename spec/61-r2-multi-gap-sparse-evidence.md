@@ -38,8 +38,9 @@ interpolation is not observed evidence.
 
 ## Explicit multi-gap policy
 
-`MultiGapTemporalIdentityPromotionAdapter` takes one accepted R0 Artifact, one
-explicit inference ID, `expected_tick_schedule`, and `missing_ticks`. The
+`MultiGapTemporalIdentityPromotionAdapter` takes one accepted R0 observation
+Artifact, one explicit inference ID per declared gap, `expected_tick_schedule`,
+and `missing_ticks`. The
 schedule must be a strictly increasing list of non-negative integer ticks with
 at least three entries. `missing_ticks` must be a non-empty, sorted list of
 distinct internal members (never the first or last schedule entry).
@@ -48,14 +49,13 @@ by the caller; no production constant encodes a fixture value.
 
 Definitions:
 
-- *Missing set* `M = schedule − observed_ticks`, declared explicitly by the
-  caller. The policy does not discover visibility or infer why a shape is
-  absent.
+- *Missing set* `M = missing_ticks`, declared explicitly by the caller. The
+  policy does not discover visibility or infer why a shape is absent.
 - *Gap*: a maximal run of consecutive schedule entries in `M`. Adjacent
   missing occurrences merge into one gap. The number of missing occurrences
   merged into any single gap SHALL NOT exceed `N`.
 - `|M| <= N`.
-- `observed_ticks = schedule − M` with at least two entries.
+- *Observed ticks* `observed_ticks = schedule − M`, with at least two entries.
 - Distinct gaps are separated by construction; they never share a missing
   tick, and each gap's bridge is `(predecessor observed tick, successor
   observed tick)`.
@@ -245,7 +245,7 @@ Any change to the above requires its own versioned slice and specification.
 
 ## Executable proof and acceptance criteria
 
-A R2 example freezes an explicit schedule with two gaps (one isolated missing
+The R2 example freezes an explicit schedule with two gaps (one isolated missing
 occurrence and one merged two-occurrence gap, `N = 2`), always-visible anchors,
 and pan/rotation/uniform-scale Camera motion, mirroring the S10D fixture
 structure. Ground Truth generates the input SVGs and final assertions and is
