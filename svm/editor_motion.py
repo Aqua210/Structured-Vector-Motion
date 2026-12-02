@@ -2,25 +2,43 @@ from __future__ import annotations
 
 import copy
 import hashlib
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Any
+from uuid import uuid4
 
 from .anchored_regeneration import (
     AnchoredRegenerationContract,
     ImpactTarget,
     validate_contract_against_document,
 )
-from .artifacts import ArtifactResolver
+from .artifacts import ArtifactResolver, ArtifactStore
+from .backends import GeometryBackend
 from .evaluator import DocumentError, Evaluator, Quality, canonical_bytes
-from .motion import MotionEvaluator, MotionRevisionDelta, canonical_motion_number
+from .motion import (
+    GROUP_TRANSFORM_TRACK_PROPERTIES,
+    SUPPORTED_INTERPOLATIONS,
+    MotionEvaluator,
+    MotionRevisionDelta,
+    _group_transform_property,
+    canonical_motion_number,
+)
 from .operations import get_operation_registry
 from .proposal_generators import AnchoredProposalProvider, DeterministicProposalProvider
-from .proposals import AdapterRequest, GeneratorProvenance, Proposal, ProposalAcceptor
+from .proposals import (
+    AdapterRequest,
+    GeneratorProvenance,
+    Proposal,
+    ProposalAcceptor,
+    ProposalConflictError,
+)
 from .renderers import SVGRenderer, SVGRenderOptions
 from .revisions import (
     AddKeyframeChange,
+    CreateGroupTransformTrackChange,
     CreateTrackChange,
+    Revision,
     RevisionStore,
     SetKeyframeValueChange,
     SetOperationParameterChange,
@@ -31,6 +49,8 @@ from .scene import EvaluatedScene, build_evaluated_scene
 EDITOR_IDENTITY = "svm-document-editor@0.4"
 EDITOR_ACTOR = "editor:motion-timeline"
 SUPPORTED_OPERATION_TYPES = frozenset({"CreateRectangle", "CreateEllipse"})
+GROUP_TRACK_AUTHORING_IDENTITY = "group-motion-authoring@0.1"
+_OMITTED = object()
 
 
 @dataclass(frozen=True)
@@ -39,26 +59,74 @@ class MotionEditTarget:
     keyframe_id: str
 
 
+@dataclass(frozen=True)
+class _EditorRuntime:
+    evaluator: Evaluator | MotionEvaluator
+    static_scene: EvaluatedScene | None = None
+    retain_motion_history: bool = True
+
+    def scene(self, tick: int) -> EvaluatedScene:
+        if isinstance(self.evaluator, MotionEvaluator):
+            if (
+                not self.retain_motion_history
+                and (tick, Quality.FINAL) not in self.evaluator.frame_cache
+            ):
+                # Studio playback and scrubbing retain only the current sample.
+                self.evaluator.frame_cache.clear()
+                self.evaluator.value_cache.clear()
+            return self.evaluator.evaluate(tick, Quality.FINAL).scene
+        if self.static_scene is None:
+            raise DocumentError("Static Editor scene is unavailable")
+        return self.static_scene
+
+
+@dataclass(frozen=True)
+class StudioPreparedEdit:
+    """An authorized candidate and its isolated evaluation runtime."""
+
+    proposal: Proposal
+    _runtime: _EditorRuntime
+    contract: AnchoredRegenerationContract | None
+    preview_id: str
+    group_track: dict[str, Any] | None = None
+
+    @property
+    def document(self) -> dict[str, Any]:
+        return copy.deepcopy(self._runtime.evaluator.document)
+
+    def scene(self, tick: int) -> EvaluatedScene:
+        return self._runtime.scene(tick)
+
+
 class DocumentEditorSession:
-    """Inspect a simple accepted Document and edit supported Motion Keyframes."""
+    """Own the accepted Document, evaluation runtime, and editor navigation."""
 
     def __init__(
         self,
         document: dict[str, Any],
         proposal_provider: AnchoredProposalProvider | None = None,
         artifacts: ArtifactResolver | None = None,
+        *,
+        _studio_store: RevisionStore | None = None,
+        _geometry_backend_for: Callable[[dict[str, Any]], GeometryBackend | None] | None = None,
     ) -> None:
-        self._validate_editor_subset(document)
-        self.store = RevisionStore.create(document, "Editor Vertical Slice 04 base")
+        if _studio_store is None:
+            self._validate_editor_subset(document)
+            self.store = RevisionStore.create(document, "Editor Vertical Slice 04 base")
+        else:
+            self.store = _studio_store
         if self.store.head is None:
             raise DocumentError("Editor Revision Store did not create a head")
         self.base_revision_id = self.store.head
         self.proposal_provider = proposal_provider or DeterministicProposalProvider()
         self.artifacts = artifacts
-        self._revision_labels = {self.store.head: "R0"}
-        self.motion: MotionEvaluator | None = None
-        self.static_evaluator: Evaluator | None = None
-        self.static_scene: EvaluatedScene | None = None
+        self._geometry_backend_for = _geometry_backend_for
+        self._acceptor = ProposalAcceptor()
+        self.studio_preview: StudioPreparedEdit | None = None
+        self._studio_redo: list[str] = []
+        self._revision_labels = {
+            revision_id: f"R{index}" for index, revision_id in enumerate(self.store.revisions)
+        }
         self._preview_motion: MotionEvaluator | None = None
         self._preview_value: int | float | None = None
         self._preview_target: MotionEditTarget | None = None
@@ -73,6 +141,23 @@ class DocumentEditorSession:
         self.view_box: tuple[float, float, float, float] = (-1, -1, 2, 2)
         self._load_runtime(self.store.get_document(self.store.head))
 
+    @classmethod
+    def for_studio(
+        cls,
+        store: RevisionStore,
+        artifacts: ArtifactStore,
+        geometry_backend_for: Callable[[dict[str, Any]], GeometryBackend | None],
+    ) -> DocumentEditorSession:
+        """Adopt Studio's accepted history while Studio supplies framing and capabilities."""
+        if store.head is None:
+            raise DocumentError("Studio Revision Store has no head")
+        return cls(
+            store.get_document(store.head),
+            artifacts=artifacts,
+            _studio_store=store,
+            _geometry_backend_for=geometry_backend_for,
+        )
+
     @property
     def head(self) -> str:
         if self.store.head is None:
@@ -81,11 +166,209 @@ class DocumentEditorSession:
 
     @property
     def document(self) -> dict[str, Any]:
-        if self.motion is not None:
-            return self.motion.document
-        if self.static_evaluator is None:
-            raise DocumentError("Editor runtime is unavailable")
-        return self.static_evaluator.document
+        return self._runtime.evaluator.document
+
+    @property
+    def motion(self) -> MotionEvaluator | None:
+        evaluator = self._runtime.evaluator
+        return evaluator if isinstance(evaluator, MotionEvaluator) else None
+
+    @property
+    def static_evaluator(self) -> Evaluator | None:
+        evaluator = self._runtime.evaluator
+        return evaluator if isinstance(evaluator, Evaluator) else None
+
+    @property
+    def static_scene(self) -> EvaluatedScene | None:
+        return self._runtime.static_scene
+
+    @property
+    def studio_artifacts(self) -> ArtifactStore:
+        if not isinstance(self.artifacts, ArtifactStore):
+            raise DocumentError("Studio Artifact Store is unavailable")
+        return self.artifacts
+
+    @property
+    def studio_can_redo(self) -> bool:
+        return bool(self._studio_redo)
+
+    def studio_scene(self, tick: int) -> EvaluatedScene:
+        return self._runtime.scene(tick)
+
+    def prepare_studio_edit(
+        self, proposal: Proposal, contract: AnchoredRegenerationContract | None = None
+    ) -> StudioPreparedEdit:
+        self._require_studio_edit_head(proposal)
+        if contract is None:
+            document = self._acceptor.validate(self.store, proposal, self.artifacts)
+        else:
+            document = self._acceptor.validate_anchored(
+                self.store, proposal, contract, self.artifacts
+            )
+        return StudioPreparedEdit(
+            proposal, self._build_runtime(document), contract, proposal.proposal_id
+        )
+
+    def prepare_group_track(
+        self,
+        group_id: str,
+        property_name: str,
+        actor: GeneratorProvenance,
+        *,
+        interpolation: str = "linear",
+        value: Any = _OMITTED,
+    ) -> StudioPreparedEdit:
+        if not isinstance(group_id, str) or not isinstance(property_name, str):
+            raise DocumentError("A Group Track requires a Group ID and property")
+        if property_name not in GROUP_TRANSFORM_TRACK_PROPERTIES:
+            raise DocumentError("Unsupported Group Transform Track property")
+        if not isinstance(interpolation, str) or interpolation not in SUPPORTED_INTERPOLATIONS:
+            raise DocumentError("Unsupported Group Transform Track interpolation")
+        document = self.document
+        group = next(
+            (group for group in document.get("groups", []) if group["id"] == group_id), None
+        )
+        if group is None or not isinstance(group.get("transform"), dict):
+            raise DocumentError("Group Transform Track requires an existing transformed Group")
+        if value is _OMITTED:
+            value = _group_transform_property(group["transform"], property_name)
+        if type(value) not in {int, float}:
+            raise DocumentError("Group Transform Track value must be a finite number")
+        try:
+            value = canonical_motion_number(value)
+        except OverflowError as exc:
+            raise DocumentError("Group Transform Track value must be a finite number") from exc
+        if property_name == "scale" and value <= 0:
+            raise DocumentError("Group Transform Track scale must be positive")
+
+        animation = document["animation"]
+        timebase = animation.get("timebase")
+        ticks_per_second = 24 if timebase is None else timebase["ticks_per_second"]
+        target_identity = (
+            GROUP_TRACK_AUTHORING_IDENTITY,
+            document["document_id"],
+            group_id,
+            property_name,
+        )
+        track_digest = hashlib.sha256(canonical_bytes(target_identity)).hexdigest()
+        track_prefix = f"track:studio-group-{track_digest}"
+        existing_ids = {track["id"] for track in animation["content"]}
+        track_id = track_prefix
+        suffix = 2
+        while track_id in existing_ids:
+            track_id = f"{track_prefix}-{suffix}"
+            suffix += 1
+        keyframe_id = self._keyframe_identity(track_id, 0)
+        intent = (target_identity, self.head, value, interpolation, ticks_per_second)
+        identity = hashlib.sha256(canonical_bytes(intent)).hexdigest()
+        proposal = Proposal(
+            f"proposal:studio-group:{identity}",
+            self.head,
+            actor,
+            Transaction(
+                f"transaction:studio-group:{identity}",
+                (
+                    CreateGroupTransformTrackChange(
+                        track_id, group_id, property_name, ticks_per_second, interpolation
+                    ),
+                    AddKeyframeChange(track_id, keyframe_id, 0, value),
+                ),
+                "Studio Group Transform Track authoring",
+            ),
+        )
+        prepared = self.prepare_studio_edit(proposal)
+        return replace(
+            prepared,
+            preview_id=f"preview:studio:{uuid4().hex}",
+            group_track={
+                "kind": "group-track-create",
+                "group_id": group_id,
+                "property": property_name,
+                "track": track_id,
+                "keyframe": keyframe_id,
+                "value": value,
+                "interpolation": interpolation,
+            },
+        )
+
+    def studio_group_track_targets(self, document: dict[str, Any] | None = None) -> dict[str, Any]:
+        if document is None:
+            document = self.document
+        tracks = {
+            (target["group"], target["property"]): track["id"]
+            for track in document["animation"]["content"]
+            if "group" in (target := track["target"])
+        }
+        return {
+            group["id"]: {
+                name: {
+                    "track": tracks.get((group["id"], name)),
+                    "value": _group_transform_property(group["transform"], name),
+                }
+                for name in sorted(GROUP_TRANSFORM_TRACK_PROPERTIES)
+            }
+            for group in document.get("groups", [])
+            if isinstance(group.get("transform"), dict)
+        }
+
+    def set_studio_preview(self, prepared: StudioPreparedEdit) -> None:
+        self._require_studio_edit_head(prepared.proposal)
+        self.studio_preview = prepared
+
+    def require_studio_preview(self, preview_id: Any) -> StudioPreparedEdit:
+        if not isinstance(preview_id, str) or not preview_id:
+            raise DocumentError("Studio Preview ID must be a non-empty string")
+        prepared = self.studio_preview
+        if prepared is None or preview_id != prepared.preview_id:
+            raise ProposalConflictError("待确认的修改已有更新")
+        self._require_studio_edit_head(prepared.proposal)
+        return prepared
+
+    def clear_studio_preview(self, preview_id: Any = _OMITTED) -> None:
+        if preview_id is not _OMITTED:
+            self.require_studio_preview(preview_id)
+        elif self.studio_preview is not None and self.studio_preview.group_track is not None:
+            raise DocumentError("取消对象组轨道预览需要预览标识")
+        self.studio_preview = None
+
+    def accept_studio_edit(self, prepared: StudioPreparedEdit) -> Revision:
+        self._require_studio_edit_head(prepared.proposal)
+        if prepared.group_track is not None or prepared.contract is not None:
+            if self.studio_preview is not prepared:
+                raise ProposalConflictError("待确认的修改已有更新")
+        if prepared.contract is None:
+            revision = self._acceptor.accept(self.store, prepared.proposal, self.artifacts)
+        else:
+            revision = self._acceptor.accept_anchored(
+                self.store, prepared.proposal, prepared.contract, self.artifacts
+            )
+        self._runtime = prepared._runtime
+        self._revision_labels.setdefault(revision.revision_id, f"R{len(self._revision_labels)}")
+        self.studio_preview = None
+        self._studio_redo.clear()
+        return revision
+
+    def studio_undo(self) -> None:
+        current = self.head
+        parents = self.store.revisions[current].parent_ids
+        if parents:
+            self._checkout_studio(parents[0])
+            self._studio_redo.append(current)
+
+    def studio_redo(self) -> None:
+        if self._studio_redo:
+            self._checkout_studio(self._studio_redo[-1])
+            self._studio_redo.pop()
+
+    def _checkout_studio(self, revision_id: str) -> None:
+        runtime = self._build_runtime(self.store.get_document(revision_id))
+        self.store.checkout(revision_id)
+        self._runtime = runtime
+        self.studio_preview = None
+
+    def _require_studio_edit_head(self, proposal: Proposal) -> None:
+        if proposal.base_revision_id != self.head:
+            raise ProposalConflictError("工程已有更新，请刷新后重试")
 
     def state(self, tick: int) -> dict[str, Any]:
         if self._anchored_preview_document is not None:
@@ -228,9 +511,10 @@ class DocumentEditorSession:
             notes="Explicit local Editor Keyframe commit",
         )
         revision = ProposalAcceptor().accept(self.store, proposal)
-        self.motion, self._transition_deltas = motion.transition_to_revision(
+        successor, self._transition_deltas = motion.transition_to_revision(
             self.store.get_document(revision.revision_id)
         )
+        self._runtime = _EditorRuntime(successor)
         self._revision_labels[revision.revision_id] = f"R{len(self._revision_labels)}"
         self.clear_preview()
         return self.state(tick)
@@ -335,22 +619,26 @@ class DocumentEditorSession:
         return self.state(tick)
 
     def _load_runtime(self, document: dict[str, Any]) -> None:
-        tracks = document.get("animation", {}).get("content", [])
-        if tracks:
-            self.motion = MotionEvaluator(document)
-            self.reference_ticks = self._reference_ticks(tracks)
-            scenes = []
-            for tick in self.reference_ticks:
-                scenes.append(self.motion.evaluate(tick, Quality.FINAL).scene)
-            self.view_box = self._scenes_view_box(scenes)
-            self.static_evaluator = None
-            self.static_scene = None
+        self._runtime = self._build_runtime(document)
+        if self._geometry_backend_for is not None:
             return
-        self.motion = None
-        self.reference_ticks = ()
-        self.static_evaluator = Evaluator(document)
-        self.static_scene = build_evaluated_scene(document, self.static_evaluator, Quality.FINAL)
-        self.view_box = self._scenes_view_box([self.static_scene])
+        tracks = document.get("animation", {}).get("content", [])
+        self.reference_ticks = self._reference_ticks(tracks)
+        scenes = [self._runtime.scene(tick) for tick in self.reference_ticks or (0,)]
+        self.view_box = self._scenes_view_box(scenes)
+
+    def _build_runtime(self, document: dict[str, Any]) -> _EditorRuntime:
+        backend = (
+            self._geometry_backend_for(document) if self._geometry_backend_for is not None else None
+        )
+        if document.get("animation", {}).get("content"):
+            return _EditorRuntime(
+                MotionEvaluator(document, geometry_backend=backend),
+                retain_motion_history=self._geometry_backend_for is None,
+            )
+        evaluator = Evaluator(document, geometry_backend=backend)
+        scene = build_evaluated_scene(document, evaluator, Quality.FINAL)
+        return _EditorRuntime(evaluator, scene)
 
     def _serialize_static(self) -> dict[str, Any]:
         if self.static_scene is None:
@@ -733,7 +1021,11 @@ class DocumentEditorSession:
                 operation_id = binding["slot"].rsplit(".", 1)[0]
                 operation = operations.get(operation_id)
             operation_tracks = (
-                [track["id"] for track in tracks if track["target"]["operation"] == operation["id"]]
+                [
+                    track["id"]
+                    for track in tracks
+                    if track["target"].get("operation") == operation["id"]
+                ]
                 if operation is not None
                 else []
             )
