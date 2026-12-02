@@ -49,7 +49,10 @@ missing occurrence may be promoted. Its formal R0 inference is reproduced from
 the recorded observation Artifact. The existing R1 adapter creates/extends the
 ordinary identity. Promotion and policy attachment commit atomically through
 registered Changes. UNCERTAIN, REJECTED, missing endpoints, two skipped schedule
-occurrences, or a different gap policy for the same identity reject. No thresholds
+occurrences, or a different gap policy for the same identity reject; the
+duplicate-policy rule is enforced in both cross-version directions, so
+attaching a v0.1 sparse policy to an identity that already holds a v0.2
+multi-gap policy (`spec/61`) also rejects. No thresholds
 are relaxed and no parallel occluded-identity type exists.
 
 "Short" means one omitted occurrence in this explicit schedule, not a universal

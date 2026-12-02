@@ -298,6 +298,7 @@ def _read_evidence(snapshot: ArtifactSnapshot) -> dict[str, Any]:
         payload = json.loads(snapshot.content)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ObservedScaleTracksError("Similarity evidence is invalid JSON") from exc
+    from .multi_gap_camera_compensation import is_multi_gap_similarity
     from .sparse_camera_compensation import is_sparse_similarity
 
     standard = (
@@ -321,7 +322,12 @@ def _read_evidence(snapshot: ArtifactSnapshot) -> dict[str, Any]:
         snapshot.kind != ArtifactKind.DERIVED
         or not isinstance(payload, dict)
         or canonical_bytes(payload) != snapshot.content
-        or not (standard or compensated or is_sparse_similarity(snapshot, payload))
+        or not (
+            standard
+            or compensated
+            or is_sparse_similarity(snapshot, payload)
+            or is_multi_gap_similarity(snapshot, payload)
+        )
         or not isinstance(payload.get("temporal_identity_id"), str)
         or not isinstance(payload.get("intervals"), list)
         or not payload["intervals"]

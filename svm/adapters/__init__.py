@@ -8,8 +8,16 @@ from .camera_compensation import (
 from .camera_consensus import MultiAnchorCameraConsensusAdapter
 from .component_promotion import ComponentPromotionAdapter, ComponentPromotionError
 from .geometry_translation_tracks import GeometryTranslationTracksAdapter
+from .keyframe_candidates import (
+    KeyframeCandidateInferenceAdapter,
+    KeyframeCandidateInferenceError,
+    KeyframeCandidatePromotionAdapter,
+    KeyframeCandidatePromotionError,
+)
 from .layerd_output import LayerDOutputAdapter, LayerDOutputError
 from .layerpeeler_output import LayerPeelerOutputAdapter, LayerPeelerOutputError
+from .multi_gap_camera_compensation import MultiGapCameraCompensatedMotionAdapter
+from .multi_gap_observation import MultiGapTemporalIdentityPromotionAdapter
 from .observed_camera_tracks import (
     ObservedCameraTracksAdapter,
     ObservedCameraTracksError,
@@ -65,6 +73,8 @@ from .temporal_motion_target_binding import (
 __all__ = [
     "SparseTemporalIdentityPromotionAdapter",
     "SparseCameraCompensatedMotionAdapter",
+    "MultiGapTemporalIdentityPromotionAdapter",
+    "MultiGapCameraCompensatedMotionAdapter",
     "MultiAnchorCameraConsensusAdapter",
     "GeometryTranslationTracksAdapter",
     "BitmapTraceAdapter",
@@ -73,6 +83,10 @@ __all__ = [
     "BitmapTracer",
     "ComponentPromotionAdapter",
     "ComponentPromotionError",
+    "KeyframeCandidateInferenceAdapter",
+    "KeyframeCandidateInferenceError",
+    "KeyframeCandidatePromotionAdapter",
+    "KeyframeCandidatePromotionError",
     "LayerPeelerOutputAdapter",
     "LayerPeelerOutputError",
     "LayerDOutputAdapter",

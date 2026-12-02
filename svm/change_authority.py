@@ -13,6 +13,8 @@ from .revisions import (
     AppendSceneFragmentChange,
     AttachCameraCompensationEvidenceChange,
     AttachMultiAnchorCameraEvidenceChange,
+    AttachMultiGapCompensatedMotionChange,
+    AttachMultiGapObservationPolicyChange,
     AttachObservedMotionEvidenceChange,
     AttachObservedSimilarityEvidenceChange,
     AttachPOPGeometryObservationsChange,
@@ -44,6 +46,7 @@ from .revisions import (
     SetOperationParameterChange,
     SplitEntityChange,
     VerifyGeometryTranslationTrackSourceChange,
+    VerifyKeyframeCandidatePromotionChange,
     VerifyObservedCameraTracksSourceChange,
     VerifyObservedRotationTrackSourceChange,
     VerifyObservedScaleTrackSourceChange,
@@ -265,6 +268,20 @@ def _verify_sparse_compensation(change: Any, resolved: dict[str, ArtifactSnapsho
     verify_sparse_compensation_change(change, resolved)
 
 
+def _verify_multi_gap_policy(change: Any, resolved: dict[str, ArtifactSnapshot]) -> None:
+    from .adapters.multi_gap_observation import verify_multi_gap_policy_change
+
+    verify_multi_gap_policy_change(change, resolved)
+
+
+def _verify_multi_gap_compensation(change: Any, resolved: dict[str, ArtifactSnapshot]) -> None:
+    from .adapters.multi_gap_camera_compensation import (
+        verify_multi_gap_compensation_change,
+    )
+
+    verify_multi_gap_compensation_change(change, resolved)
+
+
 def _verify_geometry_translation(change: Any, resolved: dict[str, ArtifactSnapshot]) -> None:
     from .adapters.geometry_translation_tracks import verify_geometry_translation_source
 
@@ -289,6 +306,14 @@ def _verify_svg_geometry_observations(change: Any, resolved: dict[str, ArtifactS
     from .adapters.svg_geometry_observations import verify_svg_geometry_observations_change
 
     verify_svg_geometry_observations_change(change, resolved)
+
+
+def _verify_keyframe_candidate_promotion(
+    change: Any, resolved: dict[str, ArtifactSnapshot]
+) -> None:
+    from .adapters.keyframe_candidates import verify_candidate_promotion_change
+
+    verify_candidate_promotion_change(change, resolved)
 
 
 def _verify_observed_translation_tracks(change: Any, resolved: dict[str, ArtifactSnapshot]) -> None:
@@ -505,6 +530,20 @@ CHANGE_AUTHORITIES = {
             _source_revision,
         ),
         ChangeAuthority(
+            AttachMultiGapObservationPolicyChange,
+            frozenset({"attach_observed_motion"}),
+            _single("attach_observed_motion"),
+            _verify_multi_gap_policy,
+            _source_revision,
+        ),
+        ChangeAuthority(
+            AttachMultiGapCompensatedMotionChange,
+            frozenset({"attach_camera_compensation"}),
+            _single("attach_camera_compensation"),
+            _verify_multi_gap_compensation,
+            _source_revision,
+        ),
+        ChangeAuthority(
             BindTemporalMotionTargetChange,
             frozenset({"bind_motion_target"}),
             _bind_temporal_motion_target,
@@ -536,6 +575,13 @@ CHANGE_AUTHORITIES = {
             frozenset({"author_observed_rotation"}),
             _single("author_observed_rotation"),
             _verify_observed_rotation_track,
+            _source_revision,
+        ),
+        ChangeAuthority(
+            VerifyKeyframeCandidatePromotionChange,
+            frozenset({"promote_keyframe_candidates"}),
+            _single("promote_keyframe_candidates"),
+            _verify_keyframe_candidate_promotion,
             _source_revision,
         ),
         ChangeAuthority(

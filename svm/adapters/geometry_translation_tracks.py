@@ -31,6 +31,12 @@ from .camera_compensation import (
     _one_standard_translation,
     _round,
 )
+from .multi_gap_camera_compensation import (
+    SIMILARITY_MEDIA_TYPE as MULTI_GAP_MEDIA_TYPE,
+)
+from .multi_gap_camera_compensation import (
+    multi_gap_payloads,
+)
 from .observed_camera_tracks import recover_camera_samples
 from .observed_rotation_tracks import _read_evidence
 from .observed_translation_tracks import (
@@ -101,7 +107,8 @@ class GeometryTranslationTracksAdapter:
         payload = _read_evidence(snapshot)
         source_ids = (
             payload["source_artifact_ids"]
-            if snapshot.media_type in {COMPENSATED_MEDIA_TYPE, SPARSE_MEDIA_TYPE}
+            if snapshot.media_type
+            in {COMPENSATED_MEDIA_TYPE, SPARSE_MEDIA_TYPE, MULTI_GAP_MEDIA_TYPE}
             else []
         )
         source_references = tuple(
@@ -220,10 +227,12 @@ def _authored_tracks(
         raise ValueError("Similarity identity does not match explicit Group binding")
     intervals = payload["intervals"]
     camera_by_ticks = None
-    if snapshot.media_type in {COMPENSATED_MEDIA_TYPE, SPARSE_MEDIA_TYPE}:
+    compensated_media = {COMPENSATED_MEDIA_TYPE, SPARSE_MEDIA_TYPE, MULTI_GAP_MEDIA_TYPE}
+    if snapshot.media_type in compensated_media:
+        sparse_media = {SPARSE_MEDIA_TYPE, MULTI_GAP_MEDIA_TYPE}
         source_ids = payload["source_artifact_ids"]
         if set(resolved) != {snapshot.artifact_id, *source_ids} or len(source_ids) != (
-            4 if snapshot.media_type == SPARSE_MEDIA_TYPE else 3
+            4 if snapshot.media_type in sparse_media else 3
         ):
             raise ValueError("Compensated similarity requires its exact accepted source Artifacts")
         sources = tuple(resolved[item] for item in source_ids)
@@ -238,10 +247,12 @@ def _authored_tracks(
         ):
             raise ValueError("Compensated similarity source identity mismatch")
         # Verify the accepted compensation result; never treat its bounds delta as matrix b.
-        _, expected = (
-            sparse_payloads(payload["source_revision_id"], sources)
-            if snapshot.media_type == SPARSE_MEDIA_TYPE
-            else _compensated_payloads(
+        if snapshot.media_type == MULTI_GAP_MEDIA_TYPE:
+            _, expected = multi_gap_payloads(payload["source_revision_id"], sources)
+        elif snapshot.media_type == SPARSE_MEDIA_TYPE:
+            _, expected = sparse_payloads(payload["source_revision_id"], sources)
+        else:
+            _, expected = _compensated_payloads(
                 payload["source_revision_id"],
                 payload["temporal_identity_id"],
                 camera,
@@ -249,14 +260,11 @@ def _authored_tracks(
                 similarity,
                 tuple(source_ids),
             )
-        )
         if canonical_bytes(expected) != snapshot.content:
             raise ValueError("Compensated similarity does not match its source Artifacts")
         recover_camera_samples(camera["intervals"])
         camera_by_ticks = _by_ticks(
-            expected["camera_spans"]
-            if snapshot.media_type == SPARSE_MEDIA_TYPE
-            else camera["intervals"]
+            expected["camera_spans"] if snapshot.media_type in sparse_media else camera["intervals"]
         )
         intervals = similarity["intervals"]
     elif set(resolved) != {snapshot.artifact_id}:
