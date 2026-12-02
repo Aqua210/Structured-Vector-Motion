@@ -248,7 +248,9 @@ class ArmorSuccessPathTest(unittest.TestCase):
         for name in ("before.svg", "after.svg"):
             svg = (output / name).read_text(encoding="utf-8")
             self.assertIn("<svg", svg)
-        comparison = cv2.imread(str(output / "comparison.png"))
+        comparison_bytes = (output / "comparison.png").read_bytes()
+        comparison = cv2.imdecode(np.frombuffer(comparison_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(comparison)
         self.assertEqual(comparison.shape, (282, 1110, 3))
         self.assertEqual(json.loads((output / "report.json").read_bytes()), report)
         # 成功后完整读取：源字节与报告摘要仍然一致。
