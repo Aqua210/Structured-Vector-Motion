@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 版本 | `group-motion-authoring@0.1` |
-| 状态 | **DRAFT**，策划线签收契约 SHA 前实践线不得正式实施。 |
+| 状态 | **历史草案**。R1 实施与验收以[冻结命令契约](group-motion-authoring-r1-frozen.md)为准。 |
 | 基线 | `main` = `a5ee60e70d05a49c7433114eb0d33986cbac6280` |
 | 适用范围 | Studio 创建与编辑 Group Transform Track 的命令契约（HTTP `/api/action`）。 |
 | 上游规格 | [spec/31-group-transform-motion.md](../../spec/31-group-transform-motion.md)、[spec/32-easing-interpolation.md](../../spec/32-easing-interpolation.md)。 |
