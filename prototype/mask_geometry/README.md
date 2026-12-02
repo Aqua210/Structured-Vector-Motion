@@ -180,7 +180,7 @@ vertex count      = 6
 从仓库根目录：
 
 ```powershell
-.venv\Scripts\python.exe -m unittest discover -s prototype/mask_geometry/tests -v
+.venv\Scripts\python.exe -m unittest discover -s prototype/mask_geometry/tests -p test_mask_geometry.py -v
 ```
 
 依赖：
@@ -261,3 +261,5 @@ prototype/mask_geometry/
 | 自动修改 Render Stack | 未涉及 |
 | 将局部 Object ID 当成 Temporal Identity | 不生成 Object ID 或 Temporal Identity |
 | 修改 B/C 接口 | 未修改 |
+
+A-009 的扩展实验、复现命令、技术矩阵及待决语义见 [Mask Geometry 扩展验证](A-009.md)。

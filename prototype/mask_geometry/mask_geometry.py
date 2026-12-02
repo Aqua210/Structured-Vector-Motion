@@ -307,7 +307,7 @@ def verify_geometry_against_mask(
     }
 
 
-def _decode_and_select(request: MaskGeometryRequest) -> _Selection:
+def _binary_image(request: MaskGeometryRequest) -> Any:
     _validate_request(request)
     content = request.mask_bytes
     if len(content) > MAX_MASK_BYTES:
@@ -333,6 +333,13 @@ def _decode_and_select(request: MaskGeometryRequest) -> _Selection:
     if not bool(np.all((image == 0) | (image == 255))):
         raise MaskGeometryError("NON_BINARY_MASK", "Mask samples must be exactly 0 or 255")
 
+    return image
+
+
+def _decode_and_select(request: MaskGeometryRequest) -> _Selection:
+    image = _binary_image(request)
+    height, width = image.shape
+    cv2, np = _opencv()
     foreground = image == 255
     foreground_pixels = int(np.count_nonzero(foreground))
     if foreground_pixels == 0:
