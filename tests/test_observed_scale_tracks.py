@@ -17,6 +17,7 @@ from svm import (
     Proposal,
     ProposalAcceptor,
     ProposalArtifactError,
+    ProposalConflictError,
     ReplaceObservedScaleTrackChange,
     RevisionStore,
     SetGroupTransformChange,
@@ -374,7 +375,7 @@ class ObservedScaleTracksGoldenS5ATest(unittest.TestCase):
             Transaction("transaction:edit-scale", (SetGroupTransformChange(GROUP_ID, transform),)),
         )
         ProposalAcceptor().accept(self.store, edit)
-        with self.assertRaisesRegex(Exception, "does not match head"):
+        with self.assertRaisesRegex(ProposalConflictError, "does not match head"):
             ProposalAcceptor().accept(self.store, proposal, self.artifacts)
         fresh = self.proposal()
         self.assertEqual([k.value for k in fresh.preview.keyframes], [4, 6.0])
@@ -390,7 +391,7 @@ class ObservedScaleTracksGoldenS5ATest(unittest.TestCase):
         )
         self.store.commit(self.store.head, edit)
         edited = self.store.get_document(self.store.head)
-        with self.assertRaisesRegex(Exception, "does not match head"):
+        with self.assertRaisesRegex(ProposalConflictError, "does not match head"):
             ProposalAcceptor().accept(self.store, proposal, self.artifacts)
         self.assertEqual(
             self.store.get_document(self.store.head)["animation"]["content"][0]["keyframes"][-1][
@@ -406,7 +407,7 @@ class ObservedScaleTracksGoldenS5ATest(unittest.TestCase):
                 document["groups"][0]["transform"]["scale"] = 4
             else:
                 document["motion_target_bindings"] = []
-            with self.subTest(field=field), self.assertRaisesRegex(Exception, message):
+            with self.subTest(field=field), self.assertRaisesRegex(DocumentError, message):
                 change.apply(document)
 
     def test_fresh_replacement_after_group_edit_uses_current_static_baseline(self) -> None:
@@ -496,7 +497,7 @@ class ObservedScaleTracksGoldenS5ATest(unittest.TestCase):
         object.__setattr__(
             invalid, "existing_track", copy.deepcopy(manual["animation"]["content"][0])
         )
-        with self.assertRaisesRegex(Exception, "ownership"):
+        with self.assertRaisesRegex(DocumentError, "ownership"):
             Transaction("transaction:manual-scale-replacement", (invalid,)).apply(manual)
 
         revision = self.store.commit(
