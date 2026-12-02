@@ -351,7 +351,9 @@ Next milestones:
     around a fixed origin at evaluation time without rewriting member state.
 24. The Group Transform Motion Authoring Slice animates only translate x/y,
     rotation, and uniform scale through explicit Tracks while origin stays static.
-    The next action is the 5–10 second authored Ground Truth Demo, not more Core.
+    Demo 001–004 provide the authored Motion fixtures. The product priority is
+    Motion authoring in Studio, using the existing Core and demos. See the
+    [Motion Studio plan](docs/planning/motion-studio-next-slice.md).
 25. Easing v0 adds one versioned deterministic smoothstep `ease-in-out` curve
     after Demo 001 identified linear velocity changes as the first quality limit.
 26. Style / Opacity Motion v0 adds numeric Entity opacity and discrete held fill

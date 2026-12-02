@@ -1,5 +1,7 @@
 # SVM R3-001 · Motion Studio 下一阶段计划
 
+> 2026-12-02 状态快照。上游 `main` 为 `aae591d3b67c8dd8452e7305398a52b5e9a4d400`，[#5](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/5)、[#6](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/6)、[#7](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/7) 已合并。[R4 集成 PR #10](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/10) 承载 Group 四通道建轨与首帧候选，本快照时仍开放并待独立签收。下文为 R3 历史记录。执行前重新核对上游 `main` 和 PR 状态。
+
 ## 1. 决策和审计基线
 
 **统一两套编辑器。以 Studio 为产品界面，以现有 `DocumentEditorSession` 为唯一编辑会话的演进起点。下一阶段先打通 Group Transform 的创作闭环，再补齐 Style 和 Camera 的编辑入口。** Motion 动画编辑是全仓库长期第一优先级。Demo 001–004 已满足 5–10 秒手工创作 Ground Truth 的演示要求，下一轮用原有作品验收编辑能力。

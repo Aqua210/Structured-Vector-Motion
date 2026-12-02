@@ -120,3 +120,7 @@ PR #3 引入 Studio、Phase 1 与研究验证；PR #4 引入视频输入快照�
 本次仍未在上游 main 找到正式 C R1-002 的 `g1-freeze.json` 或 `g1-holdout-seal.json`。四份 `docs/c-video-repair/` 契约的 DRAFT 状态不因 PR #3/#4 合并而改变。Phase 1 D1 与 C R1-002 G1 仍为独立门禁。
 
 本节只校准状态，不授权冻结 C 契约、不改变 C 板块职责、不合并研究分支。
+
+### 2026-12-02 上游状态补记
+
+在 `main` 提交 `aae591d3b67c8dd8452e7305398a52b5e9a4d400`，[#5](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/5) 已合并，Armor 测试只清理自身临时目录。[#6](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/6) 的状态文档更新和 [#7](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/7) 的 Motion 策划更新也已合并。四份 C R1-002 契约仍为 **DRAFT**，上游仍缺 `g1-freeze.json` 和 `g1-holdout-seal.json`。Phase 1 D1 与 C R1-002 G1 继续各自验收。
