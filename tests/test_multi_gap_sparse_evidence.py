@@ -29,6 +29,7 @@ from svm.adapters import (
     ObservedScaleTracksAdapter,
     ObservedSimilarityMotionAdapter,
     ObservedTranslationMotionAdapter,
+    SparseTemporalIdentityPromotionAdapter,
     SVGGeometryOccurrenceAdapter,
     TemporalCorrespondenceAdapter,
     TemporalIdentityPromotionAdapter,
@@ -686,6 +687,51 @@ class MultiGapSparseEvidenceTest(unittest.TestCase):
             if reference.get("media_type") == MULTI_GAP_POLICY_MEDIA_TYPE
         ]
         self.assertEqual(len(policies), 1)
+
+    def test_v01_sparse_policy_after_v02_multi_gap_policy_rejects(self):
+        # spec/61: the duplicate-policy rule is enforced in both cross-version
+        # directions, so the frozen v0.1 sparse attach path must also reject
+        # an identity that already holds a v0.2 multi-gap policy.
+        base, _ = documents()
+        store, artifacts = RevisionStore.create(base), ArtifactStore()
+        correspondences, inferences = primitive_evidence(store, artifacts, ((0, 24), (24, 48)))
+        accepted = MultiGapTemporalIdentityPromotionAdapter().propose(
+            request(
+                store,
+                artifact_ids=correspondences,
+                options=promotion_options(
+                    inferences,
+                    schedule=(0, 12, 24, 36, 48),
+                    missing=(12, 36),
+                    limit=2,
+                ),
+            ),
+            artifacts,
+        )
+        ProposalAcceptor().accept(store, accepted, artifacts)
+        before = (store.head, store.get_document(store.head))
+        with self.assertRaisesRegex(DocumentError, "multiple gap"):
+            SparseTemporalIdentityPromotionAdapter().propose(
+                request(
+                    store,
+                    artifact_ids=(correspondences[0],),
+                    options={
+                        "inference_ids": [inferences[0]],
+                        "expected_tick_schedule": [0, 12, 24, 48],
+                        "missing_tick": 12,
+                    },
+                ),
+                artifacts,
+            )
+        self.assert_unchanged(store, before)
+        policies = [
+            reference
+            for reference in store.get_document(store.head)["references"]
+            if reference.get("media_type")
+            in (MULTI_GAP_POLICY_MEDIA_TYPE, SPARSE_POLICY_MEDIA_TYPE)
+        ]
+        self.assertEqual(len(policies), 1)
+        self.assertEqual(policies[0]["media_type"], MULTI_GAP_POLICY_MEDIA_TYPE)
 
     def test_cross_version_policy_media_is_not_readable(self):
         artifacts = ArtifactStore()

@@ -81,7 +81,12 @@ through registered Changes (INV-TXN-001). If any gap is UNCERTAIN or REJECTED,
 the entire promotion rejects; no partial multi-gap identity exists. Missing
 first/last observations, a merged gap longer than `N`, `|M| > N`, a duplicate
 policy for the same identity, or an attempt to attach a second gap policy to
-one identity all reject. No threshold is relaxed and no parallel
+one identity all reject. This duplicate-policy rule is enforced in both
+cross-version directions: the v0.1 sparse attach Change (`spec/55`) also
+rejects an identity that already holds a v0.2 policy, and this v0.2 attach
+Change rejects an identity that already holds a v0.1 policy. The guard changes
+no frozen v0.1 policy artifact, schema, media type, or compensated output.
+No threshold is relaxed and no parallel
 occluded-identity type exists.
 
 "Short" remains defined only relative to the explicit schedule, never
@@ -245,10 +250,12 @@ Any change to the above requires its own versioned slice and specification.
 
 ## Executable proof and acceptance criteria
 
-The R2 example freezes an explicit schedule with two gaps (one isolated missing
-occurrence and one merged two-occurrence gap, `N = 2`), always-visible anchors,
-and pan/rotation/uniform-scale Camera motion, mirroring the S10D fixture
-structure. Ground Truth generates the input SVGs and final assertions and is
+The R2 example freezes an explicit schedule with two isolated missing
+occurrences (`SCHEDULE = (0, 12, 24, 36, 48)`, `MISSING = (12, 36)`, `N = 2`),
+always-visible anchors, and pan/rotation/uniform-scale Camera motion, mirroring
+the S10D fixture structure. The merged two-occurrence gap shape
+(`missing = (12, 24)`) is exercised by its own dedicated single-purpose
+scenarios. Ground Truth generates the input SVGs and final assertions and is
 never a recovery input. Each criterion below is directly translatable into a
 test assertion.
 

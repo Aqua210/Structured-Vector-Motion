@@ -922,14 +922,19 @@ class AttachSparseObservationPolicyChange:
         accepted = {r["id"]: r for r in document["references"]}
         current_policy = self.evidence_reference["import_metadata"]["provenance"]
         for reference in accepted.values():
-            if reference.get("media_type") == self.evidence_reference["media_type"]:
-                previous = reference.get("import_metadata", {}).get("provenance", {})
-                if previous.get("temporal_identity_id") == self.temporal_identity["id"] and (
+            media_type = reference.get("media_type")
+            previous = reference.get("import_metadata", {}).get("provenance", {})
+            if previous.get("temporal_identity_id") != self.temporal_identity["id"]:
+                continue
+            if media_type == self.evidence_reference["media_type"]:
+                if (
                     previous.get("expected_tick_schedule")
                     != current_policy["expected_tick_schedule"]
                     or previous.get("missing_tick") != self.missing_tick
                 ):
                     raise DocumentError("Sparse v0 rejects multiple gap policies for one identity")
+            elif media_type in SPARSE_OBSERVATION_POLICY_MEDIA_TYPES:
+                raise DocumentError("Sparse v0 rejects multiple gap policies for one identity")
         if any(
             accepted.get(r["id"]) != r
             for r in (self.correspondence_reference, self.observation_reference)

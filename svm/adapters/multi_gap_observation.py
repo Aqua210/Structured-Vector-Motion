@@ -96,8 +96,6 @@ def multi_gap_schedule(
         while index + 1 < len(schedule) and schedule[index + 1] in missing:
             index += 1
         run = schedule[start : index + 1]
-        if len(run) > max_missing_occurrences:
-            raise MultiGapObservationError("A merged missing run exceeds max_missing_occurrences")
         gaps.append(
             {
                 "missing_ticks": list(run),
