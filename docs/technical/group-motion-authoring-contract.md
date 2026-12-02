@@ -1,191 +1,380 @@
-# Group Motion Authoring Command Contract · R5-002
+# Group Motion Authoring Command Contract
 
-| 项目 | 记录 |
+| 项目 | 内容 |
 | --- | --- |
-| 契约 | `group-motion-authoring@0.1` · 修订 R5-002 |
-| 状态 | **DRAFT**，策划线签收本文件 SHA 前实践线不得实施。 |
-| 基线 | `main` = `aae591d3b67c8dd8452e7305398a52b5e9a4d400` |
-| R4 冻结 | `b7b08236b3998094fc101af336f9b0fd44076899`（[冻结 R1 契约](group-motion-authoring-r1-frozen.md)） |
-| 起步 | PR #10 HEAD `0ab30d6503bf25fa083feb76c6b015acddc75c4c` |
-| 关系 | 本修订**补充并收紧**冻结 R1，不推翻其建轨流程。R1 已覆盖且本文件未改写的语义仍以冻结 R1 为准。 |
+| 版本 | `group-motion-authoring@0.1` |
+| 状态 | **历史草案**。R1 实施与验收以[冻结命令契约](group-motion-authoring-r1-frozen.md)为准。 |
+| 基线 | `main` = `a5ee60e70d05a49c7433114eb0d33986cbac6280` |
+| 适用范围 | Studio 创建与编辑 Group Transform Track 的命令契约（HTTP `/api/action`）。 |
+| 上游规格 | [spec/31-group-transform-motion.md](../../spec/31-group-transform-motion.md)、[spec/32-easing-interpolation.md](../../spec/32-easing-interpolation.md)。 |
+| 约束 | 本契约只定义接口与语义，不得修改 Core、Studio 或测试代码。 |
 
-## 0. 修订范围
+## 1. 目标与边界
 
-本修订在冻结 R1 基础上新增或收紧以下方面，其余沿用 R1：
+本契约定义 Studio 创建 Group Transform Track 及其关键帧的完整命令接口。它复用
+Core 已登记的闭世界 Change 原语，不新增任何 Change 类型、Operation、easing 曲线或
+可动画通道。契约仅覆盖：
 
-1. 权限模型：固定公开 Schema 与 Core 权限词表，明确 400 / 403 / 409 的边界。
-2. Undo/Redo 的原子发布顺序。
-3. Scale 的全区间校验（不得只校验当前 tick 或稀疏抽样）。
-4. 移动（Group translate）的规范化轴去重与 Revision 粒度。
-5. tick 0 首帧原子提交与普通 / 锚定 / 片段流程的兼容。
+- 创建一条 Group Transform Track，并在**同一个 Transaction** 中写入初始 Keyframe。
+- 追加 Keyframe、修改已有 Keyframe 值、拒绝非法参数、拒绝过期 Revision。
+- 预览与接受流程，保证预览不污染正式 Document。
+- 通道取值约束与 easing 约束。
 
-本文件不修改 Core、Studio、Schema、生产或测试代码，不新增 Change 类型、easing 曲线或
-可动画通道。
+不覆盖：`origin` 动画、成员局部 Track 合成、路径形变、帧差、光流、Camera 或 Style
+Track。`origin` 是静态量，永远不可建立动画轨道。
 
-## 1. 权限模型
+## 2. 核心 Change 映射
 
-### 1.1 保留现有 Schema 与 Core 权限词表
+Studio 命令必须映射到以下已登记 Change 原语，且只能通过这些原语跨越接受边界。
+`ProposalAcceptor` 通过 `change_authority()` 校验每个 Change 已注册，未注册类型会被
+拒绝。
 
-公开 [Schema](../../schema/svm-document-v0.1.schema.json) 的 `editPermission.actions`
-枚举与 [Core 权限校验](../../svm/policies.py) 的允许动作词表**保持不变**。本修订不向
-公开 Schema 增补 `create_group_transform_track` 或 `add_keyframe`。
+### 2.1 `CreateGroupTransformTrackChange`
 
-事实（实施以当前代码为准，不得作为公开配置能力）：
-
-- `add_keyframe` 出现在 Core 权限词表，但**不在**公开 Schema 枚举中。
-- `create_group_transform_track` 仅作为 `CreateGroupTransformTrackChange` 的
-  Change Authority intent 存在，**既不**在公开 Schema 枚举、**也不**在 Core 权限词表
-  中。
-
-### 1.2 普通 open 的 400
-
-普通 `open` 载入一个在其 `edit_permissions` 中声明 `create_group_transform_track` 或
-`add_keyframe` deny 的工程，分别因公开 Schema 枚举不包含该动作而**返回 400**，且
-**活动工程保持不变**（失败的载入不替换当前已打开工程及其 head、Document、DAG、历史
-和 pending）。
-
-### 1.3 运行时 403 的独立验证
-
-403 是运行时权限拒绝，不依赖公开工程配置。两条路径分别验证，且两类拒绝都必须保持
-head、Document、DAG、历史和 pending 不变：
-
-| 动作 | 403 验证方式 |
-| --- | --- |
-| `create_group_transform_track` | 通过已注册的 Change intent（`CreateGroupTransformTrackChange` → `("create_group_transform_track", group_id, property_name)`）配合 **Proposal Policy 注入夹具**注入 deny，使 `ProposalAcceptor` 拒绝该 Change。 |
-| `add_keyframe` | 使用**Core 有效**、但**绕过公开 Schema** 的运行时快照（快照在 Core 语义下合法，但公开 Schema 因 `add_keyframe` 不在枚举而拒收），执行**真实 policy** 得到 403。 |
-
-两条路径均验证：拒绝后无新增 Revision、无部分 Track、head 不变、历史 DAG 不变、
-pending 不变。
-
-### 1.4 不得声称的公开能力
-
-本契约**不得**声称用户可经公开工程配置（`edit_permissions`）对
-`create_group_transform_track` 或 `add_keyframe` 授权或拒绝。若后续确需该能力，必须
-另立范围并经策划批准，至少覆盖：
-
-1. Core / Schema 权限词表的增补；
-2. Group 目标的语义；
-3. 待分配 Track 的 target / 通配符规则；
-4. 旧版读写兼容。
-
-在此之前，这两项动作的 deny 只作为运行时 policy 验证存在，不作为面向用户的公开配置。
-
-### 1.5 过期请求保持 409
-
-过期 `head` 或过期 / 已消费 `preview` 一律返回 **409**（沿用冻结 R1），不因本修订的
-400 / 403 边界而改变。
-
-## 2. Undo/Redo 原子发布
-
-Undo/Redo 必须**先准备后发布**，任何一步失败都保持全部状态不变，可正常重试。
-
-```text
-准备阶段（无副作用）
-  1. 从目标 Revision 构建目标 Runtime。
-  2. 用当前请求 tick 渲染该 Runtime，并组装完整响应。
-发布阶段（一次提交）
-  3. checkout 到目标 Revision。
-  4. 更新历史（Undo/Redo 栈）与 pending。
+```python
+CreateGroupTransformTrackChange(
+    track_id: str,          # 必须以 "track:" 开头
+    group_id: str,          # 已存在且带 transform 字典的 Group
+    property_name: str,     # translate.x | translate.y | rotation_degrees | scale
+    ticks_per_second: int,  # 正整数（布尔视为非法），整体 1..1_000_000_000
+    interpolation: str = "linear",  # linear | ease-in-out
+)
 ```
 
-约束：
+写入的 Track 结构：
 
-- 准备阶段对 Store 的 head、历史、pending 无任何写入；渲染或响应组装失败时，当前
-  head、Runtime、历史、pending 全部保持，客户端可原样重试。
-- 发布阶段才改变 head、历史与 pending；成功后返回已接受状态的完整响应。
-- 不得先 checkout 再渲染，否则渲染失败会留下半发布状态。
-
-## 3. Scale 全区间校验
-
-在 Studio **预览 / 接受之前**，Scale 的取值必须通过**全区间**校验。无法覆盖全部有效
-tick、或无法正常保存并重开的范围，返回 **400** 且**保留状态**（head、Document、DAG、
-历史、pending 不变）。
-
-约束：
-
-- 不得只校验当前取样 tick，也不得以少量抽样宣称支持全区间。
-- 校验须覆盖轨道全部 Keyframe 所在区间及有效 tick 范围，并覆盖保存后重开同一快照的
-  往返。
-- 不得改变 Core 尺度语义：Core 仍只要求每个已记录 Keyframe 的 `scale > 0`，线性与
-  `ease-in-out` 在正端点之间保持为正。本规则是 Studio 在预览 / 接受前的前置校验，不改
-  `canonical_motion_number`、`_validate_sampled_target_value` 或插值语义。
-
-### 3.1 复现
-
-用 Demo 001 的 Signal Group 构造复现（实践线 `7e307` 的缺陷场景）：
-
-```text
-Signal Group origin = [3, 0]
-移除原有 scale 轨道
-rotation  tick 0 = 0°, tick ≥ 24 = 45°
+```json
+{
+  "id": "<track_id>",
+  "target": {"group": "<group_id>", "property": "<property_name>"},
+  "value_type": "number",
+  "interpolation": "<interpolation>",
+  "keyframes": []
+}
 ```
 
-`7e307` 在 tick 24 接受后，tick 0 与重开失败。修复后的判据：该范围在预览 / 接受前即
-被 400 拒绝，且已接受状态与历史保持不变；任何能覆盖全部有效 tick 并能正常保存重开的
-Scale 范围才允许进入预览与接受。
+语义版本副作用：
 
-## 4. 移动（Group translate）轴去重
+- `interpolation == "linear"` 且当前不是更高语义版本时，`animation.semantics_version`
+  提升为 `svm-motion@0.3`（`GROUP_MOTION_SEMANTICS_IDENTITY`）。
+- `interpolation == "ease-in-out"` 时提升为 `svm-motion@0.4`
+  （`EASING_MOTION_SEMANTICS_IDENTITY`）。
+- `animation.timebase` 被写为 `{"ticks_per_second": <ticks_per_second>}`。
 
-移动只提交**规范化比较后实际变化**的轴。
+Change Authority intent：`("create_group_transform_track", group_id, property_name)`。
+
+### 2.2 `AddKeyframeChange`
+
+```python
+AddKeyframeChange(
+    track_id: str,      # 已存在（或本 Transaction 内新建）的 Track
+    keyframe_id: str,   # 必须以 "keyframe:" 开头
+    tick: int,          # 非负整数（布尔视为非法）
+    value: Any,         # 有限数值；scale 必须为正
+)
+```
+
+Change Authority intent：`("add_keyframe", track_id, keyframe_id)`。
+
+### 2.3 `SetKeyframeValueChange`
+
+```python
+SetKeyframeValueChange(
+    track_id: str,      # 已存在 Track
+    keyframe_id: str,   # 已存在 Keyframe
+    value: Any,         # 有限数值；scale 必须为正
+)
+```
+
+Change Authority intent：`("set_keyframe_value", track_id, keyframe_id)`。该 Change 仅
+改变规范值，不改变 Track 或 Keyframe 身份。
+
+## 3. A · 创建轨道
+
+创建命令必须产生一个 `Transaction`，其中**恰好包含一个
+`CreateGroupTransformTrackChange` 和一个 `AddKeyframeChange`**。二者必须在同一
+Transaction 内原子提交；任何一项失败，整个 Transaction 回滚，不产生新 Revision。
+
+### 3.1 请求
+
+```json
+{
+  "revision": "revision:<head>",
+  "tick": 0,
+  "action": "create-group-transform-track",
+  "group": "group:<64-hex>",
+  "property": "translate.x",
+  "track": "track:group-x",
+  "keyframe": "keyframe:group-x:0000",
+  "ticks_per_second": 24,
+  "interpolation": "linear",
+  "value": 40
+}
+```
+
+字段语义：
+
+| 字段 | 必需 | 含义与约束 |
+| --- | --- | --- |
+| `revision` | 是 | 必须等于当前 head；否则 `ProposalConflictError`。 |
+| `action` | 是 | 固定为 `create-group-transform-track`。 |
+| `group` | 是 | 已存在且 `transform` 为字典的 Group ID。 |
+| `property` | 是 | `translate.x` / `translate.y` / `rotation_degrees` / `scale`。 |
+| `track` | 是 | `track:` 前缀的稳定 ID，文档内唯一。 |
+| `keyframe` | 是 | 初始 Keyframe ID，`keyframe:` 前缀，稳定且唯一。 |
+| `ticks_per_second` | 是 | 正整数；与文档已有 timebase 冲突时拒绝。 |
+| `interpolation` | 否 | `linear`（默认）或 `ease-in-out`。 |
+| `value` | 否 | 初始 Keyframe 值；省略时取当前静态 transform 属性值。 |
+
+### 3.2 初始值来源
+
+初始 Keyframe 值按以下优先级确定：
+
+1. 请求显式给出 `value`，经 `canonical_track_value` 规范化为有限数值。
+2. 省略 `value` 时，读取该 Group 当前静态 `transform` 对应属性值：
+   - `translate.x` → `transform.translate[0]`
+   - `translate.y` → `transform.translate[1]`
+   - `rotation_degrees` → `transform.rotation_degrees`
+   - `scale` → `transform.scale`
+
+初始值也必须满足 §6 通道约束；例如 `scale` 的静态值为 `0` 或负时，创建即失败。
+
+### 3.3 生成的 Transaction
+
+```python
+Transaction(
+    "transaction:studio:create-group-transform-track:<digest>",
+    (
+        CreateGroupTransformTrackChange(
+            "track:group-x", "group:<64-hex>", "translate.x", 24, "linear"
+        ),
+        AddKeyframeChange("track:group-x", "keyframe:group-x:0000", 0, 40),
+    ),
+    "Studio create group transform track",
+)
+```
+
+### 3.4 响应（接受后）
+
+响应复用 Studio 的 `state` 结构；关键字段摘录：
+
+```json
+{
+  "svg": "<frame svg>",
+  "tick": 0,
+  "revision": "revision:<new head>",
+  "undo": true,
+  "redo": false,
+  "document": { "animation": { "content": [ { "id": "track:group-x", "target": { "group": "group:<64-hex>", "property": "translate.x" }, "value_type": "number", "interpolation": "linear", "keyframes": [ { "id": "keyframe:group-x:0000", "tick": 0, "value": 40 } ] } ] } }
+}
+```
+
+## 4. B · 后续 Keyframe
+
+轨道创建后，通过追加或修改 Keyframe 继续编辑。
+
+### 4.1 追加关键帧
+
+```json
+{
+  "revision": "revision:<head>",
+  "tick": 24,
+  "action": "add-group-keyframe",
+  "track": "track:group-x",
+  "keyframe": "keyframe:group-x:0024",
+  "value": 88
+}
+```
+
+生成 `Transaction` 只含一个 `AddKeyframeChange(track_id, keyframe_id, tick, value)`。
+
+### 4.2 修改已有关键帧值
+
+```json
+{
+  "revision": "revision:<head>",
+  "tick": 24,
+  "action": "set-group-keyframe",
+  "track": "track:group-x",
+  "keyframe": "keyframe:group-x:0024",
+  "value": 90
+}
+```
+
+生成 `Transaction` 只含一个 `SetKeyframeValueChange(track_id, keyframe_id, value)`。
+
+### 4.3 冲突与拒绝语义
 
 | 情形 | 行为 |
 | --- | --- |
-| 两轴均变化 | 双轴写入**同一个 Transaction、同一个 Revision**。 |
-| 零轴变化 | 返回 **200**，且**不创建 Revision**。 |
-| 单轴变化 | 仅提交该轴，返回 200。 |
+| 相同 `tick` 已存在 Keyframe（追加时） | `DocumentError`：`Track <id> already has a Keyframe at <tick>`；Transaction 整体失败。 |
+| 相同 `keyframe_id` 已存在 | `DocumentError`：`Keyframe already exists: <id>`。 |
+| 修改不存在的 Keyframe | `DocumentError`：`Cannot edit missing Keyframe <id>`。 |
+| `tick` 非非负整数或为布尔 | `DocumentError`：`AddKeyframeChange requires a non-negative integer tick`。 |
+| 值非有限数值 | `DocumentError`：`Motion number must be finite`。 |
+| `scale` 值非正 | `DocumentError`：`... requires positive scale`。 |
+| `revision` 不等于当前 head（旧 Revision） | `ProposalConflictError`：`工程已有更新，请刷新后重试`。 |
 
-约束：
+修改值不改变 Track/Keyframe ID，也不改变 `interpolation` 或 `value_type`。
 
-- 比较使用规范化数值（`canonical_motion_number`），不做浮点近似等于；仅当规范化值确
-  实不同才视为变化。
-- 双轴变化不得拆成两个 Revision，必须一次原子提交。
-- 零轴变化不产生 Revision，也不改变历史与 pending；当前预览保持可用。
-- 移动不得绕过 tick 0 首帧原子提交或既有权限校验。
+## 5. C · 预览与接受
 
-## 5. tick 0 首帧原子提交与兼容
+预览是只读的候选渲染，绝不写入正式 Document。接受是唯一的落库入口。
 
-- 保留冻结 R1 的 tick 0 首帧原子提交：`CreateGroupTransformTrackChange` 与
-  `AddKeyframeChange(..., 0, value)` 始终在同一 Transaction、同一 Proposal 内共进共退。
-- 与普通、锚定（`accept_anchored`）与视频片段（`accept-segment`）流程保持兼容：三者
-  继续沿用各自既有来源与权限校验，本修订不改变其分发。
-- 移动、Scale 校验与 Undo/Redo 原子发布不得破坏 tick 0 首帧的原子性与既有兼容路径。
+### 5.1 预览
 
-## 6. HTTP 状态语义
+```json
+{
+  "revision": "revision:<head>",
+  "tick": 24,
+  "action": "preview-group-keyframe",
+  "track": "track:group-x",
+  "keyframe": "keyframe:group-x:0024",
+  "value": 90
+}
+```
 
-| HTTP | 触发条件 |
+流程：
+
+1. 以当前 `head` 作为 base Revision，构造一个 `Proposal`，其 `base_revision_id`
+   绑定为 `self.head`，`proposal_id` 为 `proposal:studio-preview:<digest>`。
+2. 调用 `ProposalAcceptor.validate_anchored`（或 `validate`）在副本上求值，渲染候选
+   SVG；**不调用 `accept`，因此不 commit**。
+3. 把 `(contract, proposal)` 存入 `pending`，返回的 state 携带 `preview.id`。
+
+### 5.2 接受
+
+```json
+{
+  "revision": "revision:<head>",
+  "tick": 24,
+  "action": "accept-preview",
+  "preview": "proposal:studio-preview:<digest>"
+}
+```
+
+接受必须同时满足：
+
+1. 存在待确认的 `pending`（否则 `ValueError`：`没有待确认的修改`）。
+2. 请求携带的 `preview` 与 `pending.proposal.proposal_id` 完全一致，否则
+   `ProposalConflictError`（`待确认的修改已有更新`）。
+3. base Revision 仍等于当前 head，否则 `ProposalConflictError`。
+
+满足后调用 `accept_anchored` / `accept`，提交为新的 child Revision，清空 `pending`
+与 redo。**只有显式确认的候选才会被接受。**
+
+### 5.3 取消预览
+
+```json
+{ "revision": "revision:<head>", "tick": 24, "action": "clear-preview" }
+```
+
+清空 `pending` 与 `pending_segment`，无副作用；正式 Document 与 head 均不变。
+
+### 5.4 不变量
+
+- 预览期间 `store.get_document(head)` 始终返回未修改的正式 Document。
+- 预览候选只在 `validate` 返回的副本上求值。
+- 取消或过期后，pending 被丢弃，不产生任何 Revision。
+
+## 6. D · 通道约束
+
+| 通道 | 取值约束 | 非法值行为 |
+| --- | --- | --- |
+| `translate.x` | 有限数值（非布尔、非 NaN/Inf） | `DocumentError`：`Motion number must be finite` |
+| `translate.y` | 有限数值 | 同上 |
+| `rotation_degrees` | 有限数值 | 同上 |
+| `scale` | 正数（`> 0`） | `DocumentError`：`... requires positive scale` |
+| `origin` | 静态，**不可**建立动画轨道 | `DocumentError`：`Unsupported Group Transform Track property` |
+
+`origin` 不出现在 `GROUP_TRANSFORM_TRACK_PROPERTIES`（仅
+`translate.x`、`translate.y`、`rotation_degrees`、`scale`）。任何对 `origin` 或其分量
+建轨道的请求都会被拒绝，且不能通过 `SetGroupTransformChange` 绕过以建立动画。
+
+## 7. E · Easing
+
+| 曲线 | 说明 |
 | --- | --- |
-| 200 | 预览通过、接受成功、取消成功；移动零轴（无变化）也返回 200 且不建 Revision。 |
-| 400 | 参数缺失 / 类型错误；未知 Group / 通道 / 无 transform；重复目标；非法值或插值；对照模式建轨；普通 `open` 载入含 `create_group_transform_track` 或 `add_keyframe` deny 的工程；Scale 全区间校验不通过；候选验证失败。 |
-| 403 | 运行时权限拒绝：`create_group_transform_track` 经 Change intent + Policy 注入夹具拒绝，或 `add_keyframe` 经 Core 有效快照的真实 policy 拒绝。 |
-| 409 | `revision` 与 head 不符，或请求所指 `preview` 已替换 / 取消 / 消费 / 失效 / 与当前候选不符。 |
+| `linear` | 默认。分段线性插值。 |
+| `ease-in-out` | 唯一新增平滑曲线，`e(u) = 3u² − 2u³`（smoothstep），单调、端点保持不变。 |
 
-业务错误沿用 `{"error":"…"}`，客户端依赖状态码并刷新已接受状态。
+- `SUPPORTED_INTERPOLATIONS = {"linear", "ease-in-out"}`，显式未知值非法。
+- 不得新增其它曲线、Bezier 控制柄、每 Keyframe 切线、spring 物理。
+- 省略 `interpolation` 时按 `linear` 解释，且省略态作为 authored 状态保留，不被改写。
+- 正端点之间的 `scale` 在两条曲线下都保持为正。
 
-## 7. 验收表
+## 8. 错误语义
+
+| 错误 | 触发条件 |
+| --- | --- |
+| `DocumentError: CreateGroupTransformTrackChange requires a track: ID` | `track` 非字符串或非 `track:` 前缀 |
+| `DocumentError: ... requires a positive integer timebase` | `ticks_per_second` 非正整数或为布尔 |
+| `DocumentError: ... uses unsupported interpolation` | `interpolation` 不在 `{linear, ease-in-out}` |
+| `DocumentError: Unsupported Group Transform Track property` | `property` 不在四个合法通道（含对 `origin` 的尝试） |
+| `DocumentError: Cannot animate missing Group <id>` | `group` 不存在 |
+| `DocumentError: Group Transform Track requires an existing static transform` | `group.transform` 非字典 |
+| `DocumentError: Animation Track already exists: <id>` | `track` ID 重复 |
+| `DocumentError: Animation Track already targets <group>.<property>` | 目标通道已被其它 Track 占用 |
+| `DocumentError: ... timebase conflicts with Document` | `ticks_per_second` 与文档既有 timebase 不一致 |
+| `DocumentError: Cannot add Keyframe to missing Track <id>` | `add-group-keyframe` 的 Track 不存在 |
+| `DocumentError: Track <id> already has a Keyframe at <tick>` | 追加时 `tick` 已存在 |
+| `DocumentError: Keyframe already exists: <id>` | `keyframe_id` 已存在 |
+| `DocumentError: Cannot edit missing Keyframe <id>` | 修改不存在的 Keyframe |
+| `DocumentError: Motion number must be finite` | 值非有限数值 |
+| `DocumentError: ... requires positive scale` | `scale` 值非正 |
+| `ProposalConflictError` | `revision` 不等于 head，或 `preview` 不匹配 pending |
+
+所有 `DocumentError` 均在 `Transaction.apply` 的 `validate_document` 阶段抛出，导致
+Transaction 原子回滚，不产生 Revision。
+
+## 9. 状态转换
+
+```text
+[无轨道] --create-group-transform-track(原子: 建轨+初始帧)--> [有轨道+初始帧]
+[有轨道+初始帧] --add-group-keyframe--> [有轨道+多个关键帧]
+[有轨道+多个关键帧] --set-group-keyframe--> [有轨道+改值]
+[有轨道+改值] --accept-preview--> 新 head Revision
+```
+
+预览与接受：
+
+```text
+pending = none
+  --preview-group-keyframe--> pending = (contract, proposal)   # 只读，不 commit
+  --clear-preview-->          pending = none                   # 无副作用
+  --accept-preview(proposal 匹配)--> commit 新 Revision; pending = none
+  --accept-preview(不匹配/过期)--> ProposalConflictError; pending 保留或丢弃
+```
+
+Revision 关系：每次接受的 Transaction 都是当前 head 的 child；旧 Revision 保持可
+`checkout`，未被覆盖。
+
+## 10. 验收表
 
 | 编号 | 验收项 | 通过判据 |
 | --- | --- | --- |
-| P1 | 保留 Schema 与 Core 权限词表 | 未向公开 Schema 增补 `create_group_transform_track` / `add_keyframe` |
-| P2 | 普通 open 400 | 含两项 deny 的工程分别 400，活动工程不变 |
-| P3 | create_group_transform_track 403 | Change intent + Policy 注入夹具拒绝；head/Document/DAG/历史/pending 不变 |
-| P4 | add_keyframe 403 | Core 有效、绕过 Schema 的快照执行真实 policy；同上保持不变 |
-| P5 | 不声称公开配置两项动作 | 契约与 UI 均不暴露两项 deny 的公开配置 |
-| P6 | 过期请求 409 | 过期 head / preview 返回 409 |
-| U1 | Undo/Redo 先准备后发布 | 渲染或响应失败时 head/历史/pending 全部不变，可重试 |
-| U2 | Undo/Redo 发布原子 | checkout、历史、pending 一次生效 |
-| S1 | Scale 全区间校验 | 无法覆盖有效 tick 或无法保存重开的范围预览/接受前 400，状态不变 |
-| S2 | Scale 不稀疏抽样 | 校验覆盖全部有效 tick，而非当前 tick 或抽样 |
-| S3 | 不改 Core 尺度语义 | Core scale > 0 与插值正性规则不变 |
-| S4 | 复现 7e307 | origin=[3,0]、移除 scale、rotation 0°/45° 场景修复 |
-| M1 | 移动轴去重 | 仅提交规范化比较后变化的轴 |
-| M2 | 双轴一次 Revision | 两轴变化一个 Revision |
-| M3 | 零轴 200 不建 Revision | 无变化返回 200 且无 Revision |
-| T1 | tick 0 首帧原子 | 建轨 + 首帧同 Transaction |
-| T2 | 普通/锚定/片段兼容 | 三流程继续各自校验，不受本修订破坏 |
+| A1 | 创建轨道与初始 Keyframe 同 Transaction | 一次 commit 同时出现 Track 与首个 Keyframe；任一失败即整体回滚 |
+| A2 | 使用 `CreateGroupTransformTrackChange` + `AddKeyframeChange` | 不接受其它 Change 或未登记类型 |
+| A3 | 明确 Group ID / Property / Track ID / ticks_per_second / interpolation / 初始值来源 / 初始 Keyframe ID | 请求与响应字段完整且校验 |
+| B1 | 追加关键帧 | 合法 `add-group-keyframe` 产生新 Keyframe |
+| B2 | 相同 tick 冲突 | 追加同 tick 被 `DocumentError` 拒绝 |
+| B3 | 修改已有值 | `set-group-keyframe` 只改值不改 ID |
+| B4 | 非法参数拒绝 | 非有限数值、非正 scale、非法 tick/interpolation 均被拒绝 |
+| B5 | 旧 Revision 冲突 | `revision != head` 触发 `ProposalConflictError` |
+| C1 | 预览不改正式 Document | 预览期间 `get_document(head)` 不变 |
+| C2 | 绑定 base Revision 与 proposal ID | Proposal 携带 base 与 proposal_id |
+| C3 | 取消预览无副作用 | `clear-preview` 后 head 与 Document 不变 |
+| C4 | 仅接受明确确认候选 | 无 `pending` 或 `preview` 不匹配时拒绝接受 |
+| C5 | 防过期请求 | 过期 base 触发 `ProposalConflictError` |
+| D1 | translate.x/y、rotation_degrees 有限数值 | 非有限值拒绝 |
+| D2 | scale 正数 | 非正 scale 拒绝 |
+| D3 | origin 静态 | 对 origin 建轨道被拒绝 |
+| E1 | 仅 linear 与 ease-in-out | 未知曲线拒绝 |
+| E2 | 不新增曲线 | 不接受除二者外任何插值 |
 
-## 8. 交接与门禁
+## 11. 交付与门禁
 
-- 本修订是 DRAFT，策划线签收本文件 SHA 后实践线方可实施。
-- 实施与验收仍以冻结 R1 建轨流程为基础，本修订所列 P/U/S/M/T 各项为新增或收紧判据。
-- 实施不得修改 Core、Studio、Schema、生产或测试；实现须保持确定性、闭世界 Change
-  边界与实体身份不变量（见仓库根目录 `AGENTS.md`）。
+- 本契约是 DRAFT，策划线签收本文件的 SHA 后，实践线方可实施。
+- 实施前不得修改 Core、Studio 或测试；实施须以本契约验收表为通过判据。
+- 实现必须保持 Core 的确定性、闭世界 Change 边界与实体身份不变量，见仓库根目录
+  `AGENTS.md`。
