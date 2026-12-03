@@ -34,6 +34,14 @@ class A011ResourceLimit(A011Error):
     pass
 
 
+def _validate_binary_mask(mask: Any) -> None:
+    cv2, np = mg._opencv()
+    if getattr(mask, "ndim", 0) != 2 or mask.dtype != np.uint8:
+        raise A011Error("NATIVE_INVALID_MASK")
+    if not bool(np.all((mask == 0) | (mask == 255))):
+        raise A011Error("NON_BINARY_MASK")
+
+
 def native_geometry(mask: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """Extract a polygon_set with OpenCV ``findContours(RETR_TREE)``.
 
@@ -41,8 +49,7 @@ def native_geometry(mask: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     pixel-center polygon area, not the pixel-square support area.
     """
     cv2, np = mg._opencv()
-    if getattr(mask, "ndim", 0) != 2 or mask.dtype != np.uint8:
-        raise A011Error("NATIVE_INVALID_MASK")
+    _validate_binary_mask(mask)
     foreground = int(np.count_nonzero(mask == 255))
     if foreground == 0:
         raise A011Error("EMPTY_MASK")
@@ -51,15 +58,15 @@ def native_geometry(mask: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         raise A011Error("NATIVE_NO_CONTOURS")
     tree = hierarchy[0]
     depths = [_depth(index, tree) for index in range(len(contours))]
-    polygons: list[dict[str, Any]] = []
-    hole_counts: list[int] = []
+    raw_polygons: list[dict[str, Any]] = []
+    raw_hole_counts: list[int] = []
     skipped_polygons = 0
     skipped_holes = 0
     for index, contour in enumerate(contours):
         if depths[index] % 2 != 0:
             continue
         exterior = contour.reshape(-1, 2).tolist()
-        if len(exterior) < 3:
+        if len(exterior) < 3 or mg._ring_area((*exterior, exterior[0])) <= 0:
             skipped_polygons += 1
             continue
         holes = []
@@ -68,7 +75,7 @@ def native_geometry(mask: Any) -> tuple[dict[str, Any], dict[str, Any]]:
             if depths[child] != depths[index] + 1:
                 continue
             hole = contours[child].reshape(-1, 2).tolist()
-            if len(hole) < 3:
+            if len(hole) < 3 or mg._ring_area((*hole, hole[0])) <= 0:
                 skipped_holes += 1
                 degenerate_hole = True
                 continue
@@ -76,8 +83,18 @@ def native_geometry(mask: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         if degenerate_hole:
             skipped_polygons += 1
             continue
-        polygons.append({"exterior": exterior, "holes": holes})
-        hole_counts.append(len(holes))
+        raw_polygons.append({"exterior": exterior, "holes": holes})
+        raw_hole_counts.append(len(holes))
+    polygons: list[dict[str, Any]] = []
+    hole_counts: list[int] = []
+    for polygon, count in zip(raw_polygons, raw_hole_counts, strict=True):
+        try:
+            canonical = canonicalize_polygon_set([polygon])
+        except GeometryBackendError:
+            skipped_polygons += 1
+            continue
+        polygons.append(canonical["polygons"][0])
+        hole_counts.append(count)
     if not polygons:
         raise A011Error("NATIVE_DEGENERATE_CONTOUR")
     try:
@@ -105,6 +122,7 @@ def python_set_geometry(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Existing Python-set pixel-square boundary, with a safety guard."""
     cv2, np = mg._opencv()
+    _validate_binary_mask(mask)
     foreground = int(np.count_nonzero(mask == 255))
     if foreground > max_foreground:
         raise A011ResourceLimit(

@@ -19,7 +19,8 @@
 | 授权 | `rights_holder` | 权利人/作者 |
 | 授权 | `redistribution` | `allowed` / `internal-only` / `denied` |
 | 授权 | `evidence` | 授权文件路径或 URL/编号；不得为空 |
-| 原图 | `path` | 仓库内相对路径 |
+| 存储 | `storage` | `repo` / `external`；公开仓库只允许 `allowed` + `repo` |
+| 原图 | `path` | 仓库内相对路径，或 `external://...` |
 | 原图 | `sha256` | 原图字节摘要 |
 | 原图 | `width` / `height` | 原始像素尺寸 |
 | 原图 | `color_space` | `sRGB` / `grayscale` / 其他明确说明 |
@@ -37,6 +38,8 @@
 | 对象 | `visibility` | `full` / `occluded` / `cropped` / `unknown` |
 | 对象 | `layer` | 人工图层序号；数字越大越靠前 |
 | 对象 | `completion_evidence` | `none` / `manual` / `external`；默认 `none` |
+| 对象 | `completion_note` / `annotator` | `manual` 时必填 |
+| 对象 | `completion_source` / `completion_sha256` | `external` 时必填 |
 | 帧 | `frame_index` / `tick` | 若来自视频，必须与来源清单一致；静态图可省略 |
 
 ## 3. 标注规则
@@ -47,6 +50,7 @@
 - 孔洞必须显式标注；嵌套岛必须作为独立对象或独立孔内对象标注，并记录父子/包含关系的人工说明。
 - 多对象粘连必须分别标注 `id`、`visible_mask` 和 `complete_polygon`；不得因为二值 Mask 合并而合并标注。
 - 触边对象必须记录 `visibility: "cropped"` 与裁剪窗口；不得自动补全。
+- **完整轮廓的人工补全证据**：`completion_evidence: "none"` 只允许用于完整可见、且完整轮廓完全落在图像内的对象。只要 `visibility` 为 `occluded`/`cropped`/`unknown`，或完整轮廓超出图像边界，就必须使用 `manual`（附 `completion_note`、`annotator`）或 `external`（附 `completion_source`、`completion_sha256`）。禁止自动补全。
 - `layer` 必须由标注者给出；不得由 Mask 的连通性、面积或包含关系推断。
 - 禁止用 Geometry Digest、component digest、AABB 或面积作为对象身份/图层依据。
 
@@ -65,6 +69,7 @@
   "schema": "svm-a011-real-photo-manifest-0.1",
   "source_kind": "real-photo",
   "image": {
+    "storage": "repo",
     "path": "photos/scene-001.png",
     "sha256": "sha256:<64-hex>",
     "width": 1920,
@@ -123,3 +128,28 @@
 ## 7. 与 A-010 的关系
 
 A-010 的 `naturalistic-synthetic` 数据继续作为离线回归夹具，但**不得**复制、改名或标记为真实照片。真实照片到位后，应新增独立目录与 manifest，不覆盖 A-010 数据。
+
+## 8. internal-only 数据与公开仓库
+
+| 授权 | 存储 | 公开仓库是否允许 | 处理 |
+| --- | --- | --- | --- |
+| `allowed` | `repo` | 允许 | 原图、派生和标注可入库 |
+| `allowed` | `external` | 允许（仅 manifest 或占位） | 记录外部根与 SHA |
+| `internal-only` | `repo` | **禁止** | 移交内部仓库或外部存储 |
+| `internal-only` | `external` | 允许（仅 `external://` 引用） | 公开仓库不得含图像/标注字节 |
+| `denied` | 任意 | 禁止 | 不得使用 |
+
+公开仓库只允许保存通用 schema、示例和 `external://` 占位。`internal-only` 的真实图像、派生 Mask、可见 Mask 和完整轮廓必须放在外部存储；公开仓库不得包含可还原内容的字节。`data/a012/external/` 已配置 `.gitignore` 防止误提交。
+
+## 9. 可执行校验
+
+```powershell
+.venv\Scripts\python.exe prototype\mask_geometry\manifest_validation.py <manifest.json> `
+  --root <repo-or-fixture-root> --mode admission --repo-visibility public
+```
+
+- `--mode admission`：只接受 `source_kind: "real-photo"`，且必须有完整授权/证据；测试夹具会被拒绝。
+- `--mode fixture`：只接受 `test_fixture: true` 且 `source_kind: "test-fixture"`；用于回归测试，不产生真实数据结论。
+- `--repo-visibility public`：拒绝 `internal-only`/`denied` 的仓库内文件。
+- `--external-root`：校验外部数据时提供；缺失时只产生 `EXTERNAL_NOT_VERIFIED` 警告。
+- 完整轮廓的补全证据、二进制 Mask 值、可见 Mask 子集、SHA、尺寸和帧 tick 唯一性都在校验范围内。

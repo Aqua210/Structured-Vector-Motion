@@ -38,6 +38,7 @@ _VERSION_DISTRIBUTIONS = (
 )
 
 _CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_COMMIT_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 
 class AcceptanceError(ValueError):
@@ -133,11 +134,38 @@ def _git(arguments: list[str], root: Path) -> str | None:
     return completed.stdout.strip()
 
 
+def _verified_head(root: Path) -> str:
+    sha = _git(["rev-parse", "--verify", "HEAD"], root)
+    if sha is None:
+        raise AcceptanceError("Cannot verify candidate_sha: checkout HEAD is unavailable")
+    sha = sha.strip()
+    if _COMMIT_SHA.fullmatch(sha) is None:
+        raise AcceptanceError(f"Checkout HEAD is not a full hexadecimal commit: {sha!r}")
+    return sha
+
+
+def _verified_dirty(root: Path) -> bool:
+    status = _git(["status", "--porcelain", "--untracked-files=normal"], root)
+    if status is None:
+        raise AcceptanceError("Cannot verify worktree cleanliness")
+    return bool(status.strip())
+
+
+def _validate_explicit_sha(value: str) -> str:
+    sha = value.strip()
+    if _COMMIT_SHA.fullmatch(sha) is None:
+        raise AcceptanceError(
+            "Explicit candidate SHA must be a full 40- or 64-character lowercase hexadecimal commit"
+        )
+    return sha
+
+
 @dataclass(frozen=True)
 class CandidateBinding:
     candidate_sha: str
     worktree_dirty: bool | None
     source: str
+    head_sha: str | None = None
 
     @classmethod
     def resolve(
@@ -147,28 +175,62 @@ class CandidateBinding:
         root: Path = REPO_ROOT,
         require_clean: bool = False,
     ) -> CandidateBinding:
-        if explicit is not None:
-            sha = explicit.strip()
-            if not sha:
-                raise AcceptanceError("Explicit candidate SHA is empty")
-            binding = cls(sha, None, "explicit")
-        else:
-            sha = _git(["rev-parse", "HEAD"], root)
-            if sha is None:
-                raise AcceptanceError(
-                    "Cannot resolve candidate_sha; pass --candidate-sha explicitly"
-                )
-            status = _git(["status", "--porcelain", "--untracked-files=normal"], root)
-            binding = cls(sha, bool(status), "git")
-        if require_clean and binding.worktree_dirty:
+        requested = _validate_explicit_sha(explicit) if explicit is not None else None
+        head = _verified_head(root)
+        dirty = _verified_dirty(root)
+        if requested is not None and requested != head:
+            raise AcceptanceError(
+                f"Explicit candidate SHA {requested} does not match checkout HEAD {head}"
+            )
+        if require_clean and dirty:
             raise AcceptanceError(
                 "Candidate worktree is dirty; formal acceptance requires a committed tree"
             )
-        return binding
+        return cls(
+            requested or head,
+            dirty,
+            "explicit" if requested is not None else "git",
+            head,
+        )
+
+    def verify(
+        self,
+        *,
+        root: Path = REPO_ROOT,
+        require_clean: bool = False,
+    ) -> CandidateBinding:
+        """Re-observe git before a stage uses this binding.
+
+        A caller may construct a binding by hand; no stage may trust it until
+        the SHA matches the real checkout and the worktree state is re-read.
+        """
+
+        if _COMMIT_SHA.fullmatch(self.candidate_sha) is None:
+            raise AcceptanceError(
+                "Candidate SHA is not a full 40- or 64-character lowercase hexadecimal commit"
+            )
+        head = _verified_head(root)
+        dirty = _verified_dirty(root)
+        if self.candidate_sha != head:
+            raise AcceptanceError(
+                f"Candidate SHA {self.candidate_sha} does not match checkout HEAD {head}"
+            )
+        if self.head_sha is not None and self.head_sha != head:
+            raise AcceptanceError("Candidate binding records a different verified HEAD")
+        if self.worktree_dirty is not None and self.worktree_dirty != dirty:
+            raise AcceptanceError(
+                "Candidate binding worktree state is stale; re-resolve before running"
+            )
+        if require_clean and dirty:
+            raise AcceptanceError(
+                "Candidate worktree is dirty; formal acceptance requires a committed tree"
+            )
+        return CandidateBinding(head, dirty, self.source, head)
 
     def to_json(self) -> dict[str, Any]:
         return {
             "candidate_sha": self.candidate_sha,
+            "head_sha": self.head_sha,
             "worktree_dirty": self.worktree_dirty,
             "source": self.source,
         }

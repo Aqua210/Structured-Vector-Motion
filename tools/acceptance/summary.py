@@ -57,6 +57,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             for report in reports
         ):
             issues.append("a report was scored under a different producer candidate_sha")
+        for report in reports:
+            if not isinstance(report, dict):
+                continue
+            domain = report.get("domain")
+            if report.get("head_sha") is None or report.get("candidate_sha") != report.get(
+                "head_sha"
+            ):
+                issues.append(f"{domain}: scoring candidate is not bound to a verified HEAD")
+            if report.get("candidate_verified") is not True:
+                issues.append(f"{domain}: scoring candidate was not verified against HEAD")
+            if report.get("producer_head_sha") is None or report.get(
+                "producer_candidate_sha"
+            ) != report.get("producer_head_sha"):
+                issues.append(f"{domain}: producer candidate is not bound to a verified HEAD")
+            if report.get("producer_candidate_verified") is not True:
+                issues.append(f"{domain}: producer candidate was not verified against HEAD")
         domains = {
             report.get("domain")
             for report in reports

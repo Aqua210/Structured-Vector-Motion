@@ -204,6 +204,7 @@ prototype/mask_geometry/
 - A-009 全帧拓扑预览、粘连、裁剪与帧来源重验：[A-009.md](A-009.md)
 - A-010 自然仿真实景、人工标注、多对象粘连、深嵌套、裁剪、候选重排、大图资源与多帧定位：[A-010.md](A-010.md)、[data/a010/README.md](data/a010/README.md)
 - A-011 原生轮廓 vs Python 集合、512–4096 性能、真实照片接入规范：[A-011.md](A-011.md)、[data/a011/REAL_PHOTO_INTAKE.md](data/a011/REAL_PHOTO_INTAKE.md)
+- A-012 非二值/退化/高噪声回归、峰值 RSS、真实照片 Manifest 校验与 internal-only 策略：[A-012.md](A-012.md)、[data/a012/INTERNAL_ONLY_POLICY.md](data/a012/INTERNAL_ONLY_POLICY.md)
 
 ---
 

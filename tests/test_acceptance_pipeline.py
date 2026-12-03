@@ -15,18 +15,23 @@ from tools.acceptance.util import (
     write_json,
 )
 
-CANDIDATE = CandidateBinding("1" * 40, False, "explicit")
+CANDIDATE_HEAD = "1" * 40
+
+
+def _candidate() -> CandidateBinding:
+    return CandidateBinding.resolve(require_clean=False)
 
 
 class AcceptancePipelineTest(unittest.TestCase):
     def _produce_and_score(self, domain: str, root: Path) -> tuple[Path, dict]:
+        candidate = _candidate()
         manifest_path = fixtures.build_dataset(domain, "dev", root / "fixtures")
         dataset_root = manifest_path.parent
         truth = dataset_root / "truth"
         hidden = dataset_root / "truth-hidden"
         truth.rename(hidden)
         try:
-            sealed = stages.produce(manifest_path, root / "run", candidate=CANDIDATE)
+            sealed = stages.produce(manifest_path, root / "run", candidate=candidate)
             self.assertTrue(sealed.is_file())
         finally:
             hidden.rename(truth)
@@ -34,7 +39,7 @@ class AcceptancePipelineTest(unittest.TestCase):
             manifest_path,
             root / "run",
             root / "report.json",
-            candidate=CANDIDATE,
+            candidate=candidate,
         )
         return manifest_path, report
 
@@ -50,7 +55,8 @@ class AcceptancePipelineTest(unittest.TestCase):
             self.assertEqual(report["aggregate"]["status"], "MEASURED")
             self.assertEqual(report["aggregate"]["failed"], 0)
             self.assertEqual(report["binding_issues"], [])
-            self.assertEqual(report["candidate_sha"], CANDIDATE.candidate_sha)
+            self.assertEqual(report["candidate_sha"], report["head_sha"])
+            self.assertTrue(report["candidate_verified"])
             for case in report["cases"]:
                 checks = {check["id"]: check for check in case["checks"]}
                 self.assertEqual(checks["A-M8"]["status"], "PASS")
@@ -135,7 +141,7 @@ class AcceptancePipelineTest(unittest.TestCase):
             self.assertEqual(checks["B-M7.unavailable_samples"]["status"], "FAIL")
             self.assertEqual(checks["B-M6b"]["actual"]["crossing_wrong"], 2)
 
-    def test_candidate_mismatch_blocks(self) -> None:
+    def test_unverified_candidate_binding_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             manifest_path, report = self._produce_and_score("A", root)
@@ -148,8 +154,9 @@ class AcceptancePipelineTest(unittest.TestCase):
                 candidate=mismatch,
             )
             self.assertEqual(blocked["aggregate"]["status"], "BLOCKED")
+            self.assertFalse(blocked["candidate_verified"])
             self.assertTrue(
-                any("candidate_sha mismatch" in issue for issue in blocked["binding_issues"])
+                any("does not match checkout HEAD" in issue for issue in blocked["binding_issues"])
             )
 
     def test_tampered_product_blocks(self) -> None:
@@ -165,7 +172,7 @@ class AcceptancePipelineTest(unittest.TestCase):
                 manifest_path,
                 tampered,
                 root / "tampered-report.json",
-                candidate=CANDIDATE,
+                candidate=_candidate(),
             )
             self.assertEqual(blocked["aggregate"]["status"], "BLOCKED")
             self.assertTrue(
@@ -187,7 +194,7 @@ class AcceptancePipelineTest(unittest.TestCase):
                 copied_root / "manifest.json",
                 root / "run",
                 root / "truth-report.json",
-                candidate=CANDIDATE,
+                candidate=_candidate(),
             )
             self.assertEqual(blocked["aggregate"]["status"], "BLOCKED")
             self.assertTrue(any("SHA-256 mismatch" in issue for issue in blocked["binding_issues"]))
@@ -196,8 +203,9 @@ class AcceptancePipelineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             manifest_path = fixtures.build_dataset("A", "dev", root / "fixtures")
-            first = stages.produce(manifest_path, root / "first", candidate=CANDIDATE)
-            second = stages.produce(manifest_path, root / "second", candidate=CANDIDATE)
+            candidate = _candidate()
+            first = stages.produce(manifest_path, root / "first", candidate=candidate)
+            second = stages.produce(manifest_path, root / "second", candidate=candidate)
             first_seal = read_json(first)
             second_seal = read_json(second)
             self.assertEqual(
@@ -216,6 +224,11 @@ class AcceptanceSummaryTest(unittest.TestCase):
                 "domain": domain,
                 "dataset_id": f"{domain.lower()}-dev@0.1",
                 "candidate_sha": candidate,
+                "head_sha": candidate,
+                "candidate_verified": True,
+                "producer_candidate_sha": candidate,
+                "producer_head_sha": candidate,
+                "producer_candidate_verified": True,
                 "aggregate": {"status": status},
                 "first_failure": None,
             },
@@ -224,8 +237,8 @@ class AcceptanceSummaryTest(unittest.TestCase):
     def test_same_candidate_reports_aggregate_measured(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            self._report(root / "a.json", "1" * 40, "PASS", "A")
-            self._report(root / "b.json", "1" * 40, "MEASURED", "B")
+            self._report(root / "a.json", CANDIDATE_HEAD, "PASS", "A")
+            self._report(root / "b.json", CANDIDATE_HEAD, "MEASURED", "B")
             code = summary.main(
                 [
                     "--report",
@@ -244,6 +257,29 @@ class AcceptanceSummaryTest(unittest.TestCase):
             aggregated = read_json(root / "summary.json")
             self.assertEqual(aggregated["status"], "MEASURED")
             self.assertEqual(aggregated["issues"], [])
+
+    def test_unverified_report_blocks_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            report = root / "a.json"
+            self._report(report, CANDIDATE_HEAD, "PASS", "A")
+            payload = read_json(report)
+            payload["candidate_verified"] = False
+            write_json(report, payload)
+            code = summary.main(
+                [
+                    "--report",
+                    str(report),
+                    "--output",
+                    str(root / "summary.json"),
+                    "--require-domain",
+                    "A",
+                ]
+            )
+            self.assertEqual(code, 2)
+            aggregated = read_json(root / "summary.json")
+            self.assertEqual(aggregated["status"], "BLOCKED")
+            self.assertTrue(any("not verified" in issue for issue in aggregated["issues"]))
 
     def test_candidate_mismatch_and_missing_domain_block(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

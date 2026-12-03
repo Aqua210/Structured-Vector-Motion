@@ -13,6 +13,7 @@ from .status import aggregate_status
 from .util import (
     ACCEPTANCE_SCHEMA,
     PRODUCTION_MANIFEST_SCHEMA,
+    REPO_ROOT,
     AcceptanceError,
     CandidateBinding,
     canonical_bytes,
@@ -51,9 +52,12 @@ def produce(
     output: Path,
     *,
     candidate: CandidateBinding,
+    repo_root: Path = REPO_ROOT,
+    require_clean: bool = False,
     ffmpeg: str | None = None,
     ffprobe: str | None = None,
 ) -> Path:
+    candidate = candidate.verify(root=repo_root, require_clean=require_clean)
     manifest, root = load_manifest(manifest_path)
     if output.exists():
         raise AcceptanceError(
@@ -116,6 +120,7 @@ def score(
     report_path: Path,
     *,
     candidate: CandidateBinding,
+    repo_root: Path = REPO_ROOT,
     ffmpeg: str | None = None,
     ffprobe: str | None = None,
     overwrite: bool = False,
@@ -126,6 +131,19 @@ def score(
         raise AcceptanceError(
             f"Report already exists: {report_path}; preserve the first result or pass --overwrite"
         )
+    try:
+        candidate = candidate.verify(root=repo_root, require_clean=require_clean)
+    except AcceptanceError as error:
+        report = _report(
+            manifest,
+            manifest_path,
+            candidate,
+            sealed=None,
+            cases=[],
+            binding_issues=[str(error)],
+        )
+        write_json(report_path, report)
+        return report
     sealed_path = sealed_input / "produce-manifest.json"
     if not sealed_path.is_file():
         report = _report(
@@ -196,11 +214,20 @@ def _binding_issues(
 ) -> list[str]:
     issues: list[str] = []
     sealed_candidate = sealed.get("candidate", {})
-    if sealed_candidate.get("candidate_sha") != candidate.candidate_sha:
+    sealed_sha = sealed_candidate.get("candidate_sha")
+    sealed_head = sealed_candidate.get("head_sha")
+    if sealed_sha != candidate.candidate_sha:
         issues.append(
-            "candidate_sha mismatch: "
-            f"produced {sealed_candidate.get('candidate_sha')}, scoring {candidate.candidate_sha}"
+            f"candidate_sha mismatch: produced {sealed_sha}, scoring {candidate.candidate_sha}"
         )
+    if sealed_head is None:
+        issues.append("sealed production does not record a verified checkout HEAD")
+    elif sealed_head != candidate.head_sha:
+        issues.append(f"producer HEAD {sealed_head} differs from scoring HEAD {candidate.head_sha}")
+    elif sealed_sha != sealed_head:
+        issues.append("sealed candidate_sha was not bound to its verified checkout HEAD")
+    if sealed_candidate.get("worktree_dirty") is None:
+        issues.append("sealed production does not record worktree cleanliness")
     if require_clean and sealed_candidate.get("worktree_dirty"):
         issues.append("produced candidate worktree was dirty")
     if sealed.get("domain") != manifest["domain"]:
@@ -328,7 +355,18 @@ def _report(
         "split": manifest["split"],
         "profile_id": manifest["profile_id"],
         "candidate_sha": candidate.candidate_sha,
+        "head_sha": candidate.head_sha,
+        "candidate_source": candidate.source,
+        "candidate_verified": (
+            candidate.head_sha is not None and candidate.candidate_sha == candidate.head_sha
+        ),
         "producer_candidate_sha": sealed_candidate.get("candidate_sha"),
+        "producer_head_sha": sealed_candidate.get("head_sha"),
+        "producer_candidate_source": sealed_candidate.get("source"),
+        "producer_candidate_verified": (
+            sealed_candidate.get("head_sha") is not None
+            and sealed_candidate.get("candidate_sha") == sealed_candidate.get("head_sha")
+        ),
         "worktree_dirty": candidate.worktree_dirty,
         "producer_worktree_dirty": sealed_candidate.get("worktree_dirty"),
         "fixture_manifest_sha256": sha256_file(manifest_path),

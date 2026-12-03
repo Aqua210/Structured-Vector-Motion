@@ -62,6 +62,7 @@ def domain_main(domain: str, argv: Sequence[str] | None = None) -> int:
                 args.manifest,
                 args.output,
                 candidate=candidate,
+                require_clean=args.require_clean,
                 ffmpeg=args.ffmpeg,
                 ffprobe=args.ffprobe,
             )
