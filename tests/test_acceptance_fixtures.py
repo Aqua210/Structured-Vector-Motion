@@ -82,6 +82,9 @@ class AcceptanceFixtureTest(unittest.TestCase):
             for manifest in (dev, validation):
                 for case in manifest["cases"]:
                     kinds = {entry["role"] for entry in case["inputs"]}
+                    if case["config"]["producer"] == "layered-raster-correspondence":
+                        self.assertEqual(kinds, {"raster-frame", "visibility-probe"})
+                        continue
                     self.assertIn("base-document", kinds)
                     self.assertIn("observation", kinds)
 

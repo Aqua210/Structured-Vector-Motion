@@ -11,6 +11,7 @@ import shutil
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,7 @@ from .util import (
 GENERATOR = {"id": "svm-acceptance-fixtures", "version": "0.1"}
 PROFILE_IDS = {
     "A": "a-binary-pixel-edge@0.1",
-    "B": "b-svg-geometry-recovery@0.1",
+    "B": "b-temporal-recovery@0.2",
     "C": "c-controlled-restoration@0.1",
 }
 B_GROUP_ID = "group:" + "1" * 64
@@ -67,7 +68,8 @@ class CaseSpec:
 
 
 def dataset_id(domain: str, split: str) -> str:
-    return f"{domain.lower()}-{split}@0.1"
+    version = "0.2" if domain.upper() == "B" else "0.1"
+    return f"{domain.lower()}-{split}@{version}"
 
 
 def build_dataset(
@@ -681,6 +683,7 @@ def _b_truth(
         "timebase_ticks_per_second": B_TICKS_PER_SECOND,
         "observation_ticks": list(observation_ticks),
         "sample_ticks": list(range(max_tick + 1)),
+        "candidate_chain_status": "SUPPORTED" if len(observation_ticks) == 2 else "UNCERTAIN",
         "objects": {
             "object-a": {
                 "group_id": B_GROUP_ID,
@@ -718,15 +721,20 @@ def _missing_runs(observation_ticks: tuple[int, ...], max_tick: int) -> list[tup
     return runs
 
 
-def _b_case(case_id: str, family: str, seed: int) -> CaseSpec:
+def _b_case(case_id: str, family: str, seed: int, *, prefix_of: str | None = None) -> CaseSpec:
     observation_ticks, tracks, _ = _b_motion_plan(family, seed)
+    if prefix_of:
+        observation_ticks = observation_ticks[:2]
+        tracks = {key: values[:2] for key, values in tracks.items()}
     base_pose = {
         "translate": [tracks["translate.x"][0], tracks["translate.y"][0]],
         "rotation_degrees": tracks["rotation_degrees"][0],
         "scale": tracks["scale"][0],
     }
     base_document = _b_base_document(case_id, seed, base_pose)
-    truth_document = _b_ground_truth_document(case_id, seed, base_pose, observation_ticks, tracks)
+    truth_document = _b_ground_truth_document(
+        prefix_of or case_id, seed, base_pose, observation_ticks, tracks
+    )
     from svm import MotionEvaluator
     from svm.renderers import SVGRenderer, SVGRenderOptions
 
@@ -763,6 +771,10 @@ def _b_case(case_id: str, family: str, seed: int) -> CaseSpec:
         seed=seed,
         config={
             "producer": "svg-geometry-recovery",
+            "authored_spans": [list(pair) for pair in pairwise(observation_ticks)],
+            "selected_inferences": json.loads(
+                Path(__file__).with_name("b_reviewed_inferences.json").read_text()
+            )[case_id],
             "shape_id": B_TARGET_ENTITY,
             "group_id": B_GROUP_ID,
             "ticks_per_second": B_TICKS_PER_SECOND,
@@ -772,7 +784,21 @@ def _b_case(case_id: str, family: str, seed: int) -> CaseSpec:
         inputs=tuple(inputs),
         truth=(_json_file("motion.json", "truth", truth),),
         expect="ACCEPT",
-        metric_ids=("B-M1", "B-M2", "B-M3", "B-M4", "B-M5", "B-M6a", "B-M7", "B-M9"),
+        metric_ids=(
+            "B-M1",
+            "B-M2",
+            "B-M3",
+            "B-M4",
+            "B-M5",
+            "B-M6a",
+            "B-M7",
+            "B-M9",
+            "B-K.observed_ticks",
+            "B-K.intervals",
+            "B-K.lineage",
+            "B-K.references_only",
+            "B-K.reject_gap",
+        ),
     )
 
 
@@ -812,14 +838,20 @@ def _b_ground_truth_document(
 
 
 def _build_b_cases(split: str) -> list[CaseSpec]:
+    from .b_scene_fixtures import scene_case
+
     if split == "dev":
         return [
             _b_case("B-P-01", "full-motion", 2101),
             _b_case("B-P-02", "sparse-occlusion", 2102),
+            _b_case("B-K-04", "full-motion", 2101, prefix_of="B-P-01"),
+            scene_case(split),
         ]
     return [
         _b_case("B-P-11", "reverse-hold", 2201),
         _b_case("B-P-12", "multi-gap", 2202),
+        _b_case("B-K-14", "reverse-hold", 2201, prefix_of="B-P-11"),
+        scene_case(split),
     ]
 
 

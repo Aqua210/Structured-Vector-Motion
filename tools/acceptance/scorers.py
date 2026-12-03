@@ -284,6 +284,10 @@ def _score_b(case: dict[str, Any], truth_root: Path, product_root: Path) -> list
             exact_check("B-M9", "RECOVERY_FAILED", [], reason="recovery did not run"),
         ]
 
+    from .b_scores import score_keyframes, score_scene
+
+    if case["config"]["producer"] == "layered-raster-correspondence":
+        return score_scene(truth, result)
     object_truth = truth["objects"]["object-a"]
     observation_ticks = {int(tick) for tick in truth["observation_ticks"]}
     visibility = {int(tick): state for tick, state in object_truth["visibility"].items()}
@@ -341,23 +345,9 @@ def _score_b(case: dict[str, Any], truth_root: Path, product_root: Path) -> list
             reason="occluded, interpolated or missing ticks must never be reported OBSERVED",
         )
     )
-    expected_intervals = sorted(
-        [[int(item["start_tick"]), int(item["end_tick"])] for item in truth["failure_intervals"]]
-    )
-    actual_intervals = sorted(
-        [
-            [int(item["start_tick"]), int(item["end_tick"])]
-            for item in result.get("failure_intervals", [])
-        ]
-    )
-    checks.append(
-        exact_check(
-            "B-M9",
-            actual_intervals,
-            expected_intervals,
-            reason="failure intervals must match the known observation schedule",
-        )
-    )
+    checks.append(exact_check("B-M9", result["failure_intervals"], truth["failure_intervals"]))
+    if "candidate_chain_status" in truth:
+        checks.extend(score_keyframes(truth, result))
 
     sampled = result.get("sampled", {})
     poses = object_truth["poses"]

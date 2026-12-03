@@ -12,6 +12,7 @@ import importlib.util
 import json
 import re
 from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,10 @@ def produce_cases(
         try:
             if producer == "opencv-analysis":
                 result = _produce_a(case, input_root, case_output)
+            elif producer == "layered-raster-correspondence":
+                from .b_scene import produce_scene
+
+                result = produce_scene(case, input_root, _EMPTY_DOCUMENT)
             elif producer == "svg-geometry-recovery":
                 result = _produce_b(case, input_root, case_output)
             elif producer == "controlled-video-repair":
@@ -217,6 +222,8 @@ def _produce_b(case: dict[str, Any], root: Path, output: Path) -> dict[str, Any]
             RevisionStore,
         )
         from svm.adapters import (
+            KeyframeCandidateInferenceAdapter,
+            KeyframeCandidateInferenceError,
             ObservedRotationTracksAdapter,
             ObservedScaleTracksAdapter,
             ObservedSimilarityMotionAdapter,
@@ -303,12 +310,15 @@ def _produce_b(case: dict[str, Any], root: Path, output: Path) -> dict[str, Any]
         correspondence_ids.append(correspondence_id)
         payload = json.loads(artifacts.get(correspondence_id).content)
         supported = [
-            candidate for candidate in payload["candidates"] if candidate["status"] == "SUPPORTED"
+            candidate
+            for candidate in payload["candidates"]
+            if candidate["status"] == "SUPPORTED"
+            and candidate["inference_id"] in case["config"].get("selected_inferences", [])
         ]
         if len(supported) != 1:
             raise AcceptanceError(
                 f"Observation pair {source_tick}->{target_tick} produced "
-                f"{len(supported)} supported correspondences"
+                f"{len(supported)} explicitly selected SUPPORTED correspondences"
             )
         candidate = supported[0]
         inference_ids.append(candidate["inference_id"])
@@ -344,6 +354,47 @@ def _produce_b(case: dict[str, Any], root: Path, output: Path) -> dict[str, Any]
     )
     ProposalAcceptor().accept(store, similarity, artifacts)
     similarity_evidence_id = similarity.preview_artifacts[0].artifact_id
+    # Exercise two distinct contracts over the same sealed S0/S4 evidence:
+    # sampled endpoints on an authored schedule, then explicitly unavailable ticks.
+    candidate_sources = (translation_evidence_id, similarity_evidence_id)
+    options = {"temporal_identity_id": identity_id}
+    before = store.get_document(store.head)
+    inference = KeyframeCandidateInferenceAdapter().propose(
+        request(candidate_sources, options), artifacts
+    )
+    ProposalAcceptor().accept(store, inference, artifacts)
+    candidate_id = inference.preview_artifacts[0].artifact_id
+    after = store.get_document(store.head)
+    expected_document = copy.deepcopy(before)
+    expected_document["references"].append(artifacts.get(candidate_id).document_reference())
+    candidates = json.loads(artifacts.get(candidate_id).content)
+    schedule = list(range(frames[-1][0] + 1))
+    missing = sorted(set(schedule) - {tick for tick, _ in frames})
+    gap_head = store.head
+    try:
+        KeyframeCandidateInferenceAdapter().propose(
+            request(
+                candidate_sources,
+                {**options, "expected_tick_schedule": schedule, "missing_ticks": missing},
+            ),
+            artifacts,
+        )
+    except KeyframeCandidateInferenceError as error:
+        gap_error = str(error)
+    else:
+        gap_error = None
+    keyframe_review = {
+        "candidates": candidates["candidates"],
+        "observed_ticks": candidates["observed_ticks"],
+        "artifact_id": candidate_id,
+        "evidence_only": after == expected_document,
+        "gap_error": gap_error,
+        "atomic_rejection": gap_head == store.head,
+        "lineage": [
+            [translation_evidence_id, similarity_evidence_id, correspondence, observation]
+            for correspondence, observation in zip(correspondence_ids, observation_ids, strict=True)
+        ],
+    }
     binding = TemporalMotionTargetBindingAdapter().propose(
         request(
             options={
@@ -356,6 +407,11 @@ def _produce_b(case: dict[str, Any], root: Path, output: Path) -> dict[str, Any]
     ProposalAcceptor().accept(store, binding, artifacts)
     binding_id = binding.preview.motion_target_bindings[0].binding_id
     ticks_per_second = int(case["config"]["ticks_per_second"])
+    observed_pairs = [[a[0], b[0]] for a, b in pairwise(frames)]
+    if case["config"].get("authored_spans") != observed_pairs:
+        raise AcceptanceError(
+            "Track authoring requires explicit support for every interpolation span"
+        )
     for adapter, evidence_id in (
         (ObservedTranslationTracksAdapter(), translation_evidence_id),
         (ObservedScaleTracksAdapter(), similarity_evidence_id),
@@ -418,7 +474,8 @@ def _produce_b(case: dict[str, Any], root: Path, output: Path) -> dict[str, Any]
     ]
     return {
         "outcome": "ACCEPTED",
-        "producer": "svm-svg-geometry-recovery@0.1",
+        "producer": "svm-svg-geometry-recovery@0.2",
+        "keyframe_review": keyframe_review,
         "observations": [{"tick": tick, "status": "OBSERVED"} for tick in observed_ticks],
         "failure_intervals": failure_intervals,
         "temporal_identities": sorted(set(identity_ids)),

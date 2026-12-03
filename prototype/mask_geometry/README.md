@@ -199,6 +199,11 @@ prototype/mask_geometry/
     └── test_mask_geometry.py # 独立测试
 ```
 
+## 后续实验
+
+- A-009 全帧拓扑预览、粘连、裁剪与帧来源重验：[A-009.md](A-009.md)
+- A-010 自然仿真实景、人工标注、多对象粘连、深嵌套、裁剪、候选重排、大图资源与多帧定位：[A-010.md](A-010.md)、[data/a010/README.md](data/a010/README.md)
+
 ---
 
 ## 7. 已知限制

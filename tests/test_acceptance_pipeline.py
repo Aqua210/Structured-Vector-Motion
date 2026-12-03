@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.acceptance import fixtures, stages, summary
+from tools.acceptance import fixtures, producers, stages, summary
+from tools.acceptance.b_scores import score_scene
 from tools.acceptance.util import (
     ACCEPTANCE_SCHEMA,
     CandidateBinding,
@@ -71,12 +72,68 @@ class AcceptancePipelineTest(unittest.TestCase):
             self.assertEqual(report["aggregate"]["failed"], 0)
             for case in report["cases"]:
                 checks = {check["id"]: check for check in case["checks"]}
+                if case["case_id"] == "B-N-03":
+                    for name in (
+                        "B-M9",
+                        "B-R0.ambiguity",
+                        "B-M6a.identities",
+                        "B-M7.unavailable_samples",
+                    ):
+                        self.assertEqual(checks[name]["status"], "PASS")
+                    continue
+                self.assertEqual(checks["B-K.reject_gap"]["status"], "PASS")
+                self.assertEqual(checks["B-K.intervals"]["status"], "PASS")
                 for check_id in ("B-M1", "B-M6a", "B-M7", "B-M9", "B-M11.sampled_ticks"):
                     self.assertEqual(
                         checks[check_id]["status"], "PASS", (case["case_id"], check_id)
                     )
                 self.assertEqual(checks["B-M2"]["status"], "MEASURED")
                 self.assertAlmostEqual(checks["B-M2"]["actual"]["max"], 0.0, delta=1e-6)
+
+    def test_b_negative_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest, _ = self._produce_and_score("B", root)
+            view = read_json(root / "run" / "production-view.json")
+            control = next(case for case in view["cases"] if case["case_id"] == "B-K-04")
+            config = control["config"]
+            for key, reason in (
+                ("authored_spans", "explicit support"),
+                ("selected_inferences", "0 explicitly selected"),
+            ):
+                with self.subTest(key=key):
+                    original = config.pop(key)
+                    dest = root / key
+                    producers.produce_cases({"cases": [control]}, manifest.parent, dest)
+                    product = dest / "products" / control["case_id"]
+                    self.assertIn(reason, read_json(product / "result.json")["error"])
+                    self.assertFalse((product / "recovered.svm.json").exists())
+                    config[key] = original
+            truth = read_json(manifest.parent / "truth/B-N-03/motion.json")
+            product = root / "run/products/B-N-03/result.json"
+            for field, forged in (
+                ("start_tick", 4),
+                ("end_tick", 7),
+                ("state", "MISSING"),
+                ("reason", "no_frame"),
+            ):
+                with self.subTest(field=field):
+                    result = read_json(product)
+                    result["failure_intervals"][0][field] = forged
+                    check = next(c for c in score_scene(truth, result) if c["id"] == "B-M9")
+                    self.assertEqual(check["status"], "FAIL")
+            result = read_json(product)
+            result["samples"]["5"] = result["samples"]["4"]
+            # Inject location-preserving links at the position swap. The scorer
+            # must detect both even if a future R0 policy abstains here.
+            for candidate in result["candidates"]:
+                if [candidate["source_tick"], candidate["target_tick"]] == truth["crossing"]:
+                    candidate["status"] = (
+                        "SUPPORTED" if candidate["displacement"] == [0, 0] else "UNCERTAIN"
+                    )
+            checks = {c["id"]: c for c in score_scene(truth, result)}
+            self.assertEqual(checks["B-M7.unavailable_samples"]["status"], "FAIL")
+            self.assertEqual(checks["B-M6b"]["actual"]["crossing_wrong"], 2)
 
     def test_candidate_mismatch_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
