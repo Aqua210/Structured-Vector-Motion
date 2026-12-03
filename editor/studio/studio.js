@@ -14,6 +14,7 @@ const parameterNames = {
   rotation_degrees: "旋转角度", scale: "缩放", opacity: "不透明度", fill: "填色",
 };
 const shapeNames = { CreateRectangle: "矩形", CreateEllipse: "椭圆" };
+const interpolationNames = { linear: "线性", "ease-in-out": "缓入缓出" };
 const cameraSelection = "camera:presentation";
 let state;
 let selection;
@@ -57,8 +58,26 @@ function report(message, error = false) {
 async function request(url, options) {
   const response = await fetch(url, options);
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || `请求失败 (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(result.error || `请求失败 (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
   return result;
+}
+
+function setPreviewBase(visible) {
+  showPreviewBase = visible;
+  $("preview-base").setAttribute("aria-pressed", String(visible));
+  $("preview-base").textContent = visible ? "查看候选" : "查看修改前";
+}
+
+function updateState(next) {
+  const revisionChanged = state?.revision !== next.revision;
+  const previewChanged = state?.preview?.id !== next.preview?.id;
+  state = next;
+  if (previewChanged) setPreviewBase(false);
+  return revisionChanged || previewChanged;
 }
 
 function cleanSvg(node) {
@@ -256,6 +275,67 @@ function renderLayers() {
   if (!layers.length) list.append(element("p", "添加图形或导入 SVG 开始编辑。", "empty"));
 }
 
+function renderGroupTrackAuthoring(panel, groupId) {
+  const targets = state.groupTrackTargets?.[groupId] ?? {};
+  const available = Object.entries(targets).filter(([, target]) => target.track === null);
+  if (!available.length) return;
+
+  const form = element("form", "", "group-track-form");
+  form.noValidate = true;
+  const channel = document.createElement("select");
+  for (const [property] of available) {
+    channel.add(new Option(parameterNames[property], property));
+  }
+  const value = document.createElement("input");
+  value.type = "number";
+  value.step = "any";
+  value.required = true;
+  const useStaticValue = () => {
+    value.value = targets[channel.value].value;
+    value.removeAttribute("aria-invalid");
+  };
+  useStaticValue();
+  channel.addEventListener("change", useStaticValue);
+  value.addEventListener("input", () => value.removeAttribute("aria-invalid"));
+
+  const interpolation = document.createElement("select");
+  for (const [kind, name] of Object.entries(interpolationNames)) {
+    interpolation.add(new Option(name, kind));
+  }
+  const preview = state.preview;
+  if (preview?.kind === "group-track-create" && preview.group_id === groupId
+      && targets[preview.property]?.track === null) {
+    channel.value = preview.property;
+    value.value = preview.value;
+    interpolation.value = preview.interpolation;
+  }
+  const submit = element("button", "预览建轨", "outline");
+  submit.type = "submit";
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const property = channel.value;
+    const initial = value.valueAsNumber;
+    if (!Number.isFinite(initial) || (property === "scale" && initial <= 0)) {
+      value.setAttribute("aria-invalid", "true");
+      value.focus();
+      report(property === "scale" ? "请输入大于 0 的有限缩放值" : "请输入有限的首帧值", true);
+      return;
+    }
+    perform("preview-create-group-track", {
+      group_id: groupId, property, value: initial, interpolation: interpolation.value,
+    }, "已预览新轨道");
+  });
+
+  form.append(element("h3", "新建运动轨道"));
+  for (const [name, control] of [["通道", channel], ["首帧值（Tick 0）", value], ["插值", interpolation]]) {
+    const label = element("label", name);
+    label.append(control);
+    form.append(label);
+  }
+  form.append(submit);
+  panel.append(form);
+}
+
 function renderMotionInspector(panel, owned) {
   const camera = selection === cameraSelection;
   const group = groups().find((entry) => entry.id === selection);
@@ -301,6 +381,7 @@ function renderMotionInspector(panel, owned) {
   panel.append(element("p", owned.length
     ? "◆ 是已记录的关键帧，可直接更改。◇ 显示播放头处的采样值。"
     : "当前没有运动轨道。", "help"));
+  if (group) renderGroupTrackAuthoring(panel, group.id);
 }
 
 function renderInspector() {
@@ -447,7 +528,13 @@ function renderProject() {
   $("revision").title = state.revision;
   $("undo").disabled = !state.undo;
   $("redo").disabled = !state.redo;
-  $("preview-controls").hidden = !state.preview;
+  const preview = state.preview;
+  $("preview-controls").hidden = !preview;
+  if (preview) {
+    $("preview-summary").textContent = preview.kind === "group-track-create"
+      ? `建轨预览 · ${displayName(preview.group_id)} · ${parameterNames[preview.property]} · Tick 0 = ${preview.value} · ${interpolationNames[preview.interpolation]}`
+      : "预览对象位移，保留其他关键帧";
+  }
   for (const id of ["import", "rect", "ellipse", "fill"]) {
     $(id).disabled = Boolean(state.source);
     $(id).title = state.source ? "视频示例支持运动关键帧编辑" : "";
@@ -476,9 +563,7 @@ async function drainFrames() {
     while (requestedTick !== state.tick && !editing && sequence === editSequence) {
       const next = await request(`/api/state?tick=${requestedTick}`);
       if (editing || sequence !== editSequence) break;
-      const sameProject = state.revision === next.revision;
-      state = next;
-      if (!sameProject) {
+      if (updateState(next)) {
         renderProject();
       } else {
         renderCanvas();
@@ -541,16 +626,13 @@ async function perform(action, fields = {}, message = "已更新工程") {
   editSequence += 1;
   if (action === "recovery" && !state.recoveryAvailable) report("正在生成受控视频示例…");
   try {
-    state = await request("/api/action", {
+    const next = await request("/api/action", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-SVM-Editor-Request": "1" },
       body: JSON.stringify({ action, revision: state.revision, tick: state.tick, ...fields }),
     });
-    if (["preview-keyframe", "clear-preview", "accept-preview"].includes(action) || !state.preview) {
-      showPreviewBase = false;
-      $("preview-base").setAttribute("aria-pressed", "false");
-      $("preview-base").textContent = "查看修改前";
-    }
+    updateState(next);
+    if (action === "preview-keyframe") setPreviewBase(false);
     requestedTick = state.tick;
     if (replacement) {
       selection = undefined;
@@ -565,6 +647,13 @@ async function perform(action, fields = {}, message = "已更新工程") {
     report(message);
     return true;
   } catch (error) {
+    if (error.status === 409) {
+      const current = await request(`/api/state?tick=${state.tick}`).catch(() => null);
+      if (current) {
+        updateState(current);
+        requestedTick = state.tick;
+      }
+    }
     renderProject();
     report(error.message, true);
   } finally {
@@ -793,12 +882,10 @@ $("open").onclick = () => $("project-file").click();
 $("import").onclick = () => $("svg-file").click();
 $("undo").onclick = () => perform("undo", {}, "已撤销");
 $("redo").onclick = () => perform("redo", {}, "已重做");
-$("clear-preview").onclick = () => perform("clear-preview", {}, "已取消预览");
+$("clear-preview").onclick = () => perform("clear-preview", { preview: state.preview?.id }, "已取消预览");
 $("preview-base").onclick = () => {
   if (!state.preview) return;
-  showPreviewBase = !showPreviewBase;
-  $("preview-base").setAttribute("aria-pressed", String(showPreviewBase));
-  $("preview-base").textContent = showPreviewBase ? "查看候选" : "查看修改前";
+  setPreviewBase(!showPreviewBase);
   renderCanvas();
 };
 $("accept-preview").onclick = () => perform("accept-preview",
@@ -896,7 +983,7 @@ window.addEventListener("beforeunload", (event) => {
   if (state && savedRevision !== state.revision) event.preventDefault();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.target.closest("input, button") || event.repeat) return;
+  if (event.target.closest("input, button, select") || event.repeat) return;
   if (event.code === "Space") {
     event.preventDefault();
     togglePlay();
@@ -909,7 +996,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 try {
-  state = await request("/api/state?tick=0");
+  updateState(await request("/api/state?tick=0"));
   savedRevision = state.revision;
   renderProject();
   report("就绪");
