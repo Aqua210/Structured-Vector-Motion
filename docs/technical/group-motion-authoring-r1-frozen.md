@@ -294,6 +294,8 @@ Keyframe，head、Document、DAG、导航与既有 pending 保持原状。过期
 | 首帧与三类预览 | 四通道和两种既有插值在同一个普通 Proposal 内原子接受 Track + tick 0 首帧；原锚定入口、预览替换与取消，以及独立片段入口继续通过既有用例。 [四通道](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/d9f99661b643fab55eb47c3a065672efb893c607/tests/test_studio_group_motion_r5.py#L560-L620) · [普通与锚定](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/0ab30d6503bf25fa083feb76c6b015acddc75c4c/tests/test_studio_group_authoring.py#L424) · [片段](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/0ab30d6503bf25fa083feb76c6b015acddc75c4c/tests/test_studio.py#L126) |
 | 保存和正式导出 | 浏览器保存读取 `state.document`，SVG 导出读取 `state.svg`，活动 `preview.svg` 只供预览。复验锚定接受、正常保存重开及当前 FINAL。 [回归](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/d9f99661b643fab55eb47c3a065672efb893c607/tests/test_studio_group_motion_r5.py#L622) · [R4 接受与往返](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/0ab30d6503bf25fa083feb76c6b015acddc75c4c/tests/test_studio_group_authoring.py#L115) |
 
-后续关键帧请求仍是草案。等 #10 合并、重新固定 main 并经策划另行签收后再作为接口。
+PR #10 已合并至 `main`（`12a0737`）。上文固定的 #10 head 与独立测试 SHA 是历史验证证据，
+不表示本修订已在当前 `main` 重跑产品测试。§8 待文档签收；后续关键帧请求仍是草案，
+须另行固定基线并由策划签收后才作为接口。
 本次变更限定 Group Motion 文档，C R1-002 仍按上游 DRAFT 管理，Phase 1 D1 与 C G1
 分别按各自门禁验收。
