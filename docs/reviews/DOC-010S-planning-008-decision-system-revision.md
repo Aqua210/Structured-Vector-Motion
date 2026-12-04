@@ -5,7 +5,8 @@
 | 状态 | **修订建议 · DRAFT · 未批准 · 非规范** |
 | 日期 | 2026-12-03 |
 | 工作线 | DOCUMENTATION |
-| 任务基线 | `b133638d6416931b793c75d6d7f308481b0d999d` |
+| 任务基线 | `b133638d6416931b793c75d6d7f308481b0d999d`（本报告历史基线） |
+| 证据基线更新 | `70a401f817551cbeee7cfc160e476dbdc32c354d`（DOC-011 更新；见 [DOC-011](DOC-011-planning-008-evidence-baseline-update.md)） |
 | 前版 | [DOC-010 · PLANNING-008 决策体系修订报告](DOC-010-planning-008-decision-system-revision.md)（`f1be0d4`） |
 | 直接依据 | [DOC-010R · 决策体系独立审查报告](DOC-010R-independent-review.md) |
 | 被修订材料 | [PLANNING-008](../planning/PLANNING-008-p1-interface-freeze-p3-readiness.md)（任务基线 `0ac8b65`） |
@@ -15,6 +16,8 @@
 > 本报告只提交修订建议。32 项决策仍为 `待批准`；已批准 0 项。本报告不把任何 `DRAFT` 改为 `APPROVED`，不修改 Schema、Core、公共 API、跨域契约，不修改 DOC-003A/B/C/D、决策日志或 DOC-010，不宣布 P1/P3/P3-H 通过。
 >
 > **A-011 边界**：A-011 的原生轮廓实验只作为隔离实验证据，不能视为 A 域正式 Adapter 能力，也不能作为 A-01/A-02/A-03/A-04/A-05 已规范或可上线的依据。
+>
+> **DOC-011 证据基线更新**：本报告正文保留 `b133638` 的历史基线；当前证据基线已由 [DOC-011](DOC-011-planning-008-evidence-baseline-update.md) 更新至 `70a401f`，增补 A-012、A-013、CI-011。32 项决策、0 项已批准、DRAFT 状态和 P1/P3/P3-H 未签收均不变。
 
 ---
 
@@ -86,6 +89,24 @@
 | PLANNING-008 称 `prototype/mask_geometry/` “未跟踪” | 该原型已在 `831cc73` 提交，并在 `f1be0d4`/`b133638` 扩展为 A-010/A-011；仍只是隔离实验 |
 | DOC-003D 多处称验收入口“尚未实现” | `tools/acceptance/` 已存在；应改为“harness 已实现、阈值未批准”，另加勘误/附录，不重写历史原文 |
 | PLANNING-008 只引用 C7R 的 `COMPLETE` | 本报告并列引用 REVIEW-C7-008 的 `CHANGES_REQUIRED`；C7 不能作为已签收证据 |
+
+### 1.4 DOC-011 证据基线更新（`70a401f`）
+
+本节是 DOC-011 对 DOC-010S 证据基线的增量更新；正文其余部分保留 `b133638` 的历史值，不重写已提交结论。
+
+| Commit | 内容 | 与本报告的关系 |
+| --- | --- | --- |
+| `b133638` | A-011、DOC-010R、真实照片接入规范 | DOC-010S 的历史任务基线 |
+| `2967524` | A-012 非二值校验、RSS、Manifest validator、internal-only 策略 | A-012 证据基线 |
+| `70a401f` | A-013 路径安全加固、CI-011 workflow 与报告 | **DOC-011 当前证据基线 / 当前 HEAD** |
+
+| 新证据 | 事实 | 对 32 项决策的影响 | 使用边界 |
+| --- | --- | --- | --- |
+| A-012 | 非二值 0/1、0/128/255 均拒绝；对角接触 native 接受、Python 集合拒绝；高噪声 1710 contours 仅保留 5 个 polygon，面积误差 -99.87%；Python 集合 2048² 峰值 RSS 约 2.10 GB；Manifest validator 可执行；internal-only 公开仓库策略 | 不改变 A-01…A-06 的推荐；加强 A-03/A-04/A-05 的风险证据；不新增 Decision ID | 隔离实验；无真实授权照片；不创建 Entity/Document/Track；不构成 Adapter |
+| A-013 | Manifest validator 路径穿越/符号链接逃逸/绝对路径修复；`external_root` 缺失仍为 warning；internal-only 内联标注拒绝；20 项测试；0.2 外部标注提案未实现 | 不改变 32 项决策；只加强 A-01/A-02 的真实数据准入边界 | 原型 validator；不进入正式 Adapter；未验证真实照片 |
+| CI-011 | `.github/workflows/ci.yml` 新增 A 域原型测试步骤与失败日志 artifact；本地 Windows 3.12 全量 87 tests OK；四组 GitHub runner 未取得可验证 run 结论 | 不改变任何决策；只提供 CI 覆盖证据 | CI-011 报告为本地证据；GitHub run `UNVERIFIED`；不得写成四组已通过 |
+
+**当前状态（DOC-011 更新后）**：32 项决策不变；已批准 0 项；全部为 `待批准/DRAFT`（G-01 为形式确认）；P1、P3 核心、P3-H 均未签收。A-012/A-013 均为实验性证据，A-013 未进入正式 Adapter。
 
 ---
 

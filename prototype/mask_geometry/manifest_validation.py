@@ -1,4 +1,4 @@
-"""Executable admission validator for real-photo manifests (A-012).
+"""Executable admission validator for real-photo manifests (A-012/A-013.1).
 
 This validator is intentionally outside the SVM Core. It does not create
 Document state. It enforces authorization, repository-visibility, completion
@@ -21,6 +21,7 @@ import mask_geometry as mg
 
 SCHEMA = "svm-a011-real-photo-manifest-0.1"
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 VISIBILITIES = {"full", "occluded", "cropped", "unknown"}
 EVIDENCE_TYPES = {"none", "manual", "external"}
 REDISTRIBUTIONS = {"allowed", "internal-only", "denied"}
@@ -52,17 +53,41 @@ def validate_manifest(
 ) -> dict[str, Any]:
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
+    unverified: list[dict[str, str]] = []
     _validate_source(manifest, mode, errors)
     _validate_authorization(manifest, errors)
     _validate_repository_policy(manifest, repo_visibility, errors, warnings)
-    image = _validate_image(manifest, root, external_root, errors, warnings)
-    binary = _validate_derived(manifest, root, external_root, image, errors, warnings)
-    _validate_objects(manifest, root, external_root, image, binary, errors, warnings)
+    image = _validate_image(manifest, root, external_root, mode, unverified, errors, warnings)
+    binary = _validate_derived(
+        manifest, root, external_root, image, mode, unverified, errors, warnings
+    )
+    _validate_objects(
+        manifest,
+        root,
+        external_root,
+        image,
+        binary,
+        mode,
+        repo_visibility,
+        unverified,
+        errors,
+        warnings,
+    )
     _validate_frames(manifest, errors)
+    if errors:
+        status = "BLOCKED"
+    elif unverified:
+        status = "UNVERIFIED"
+    else:
+        status = "VERIFIED"
+    ok = not errors and (mode != "admission" or status == "VERIFIED")
     return {
-        "ok": not errors,
+        "ok": ok,
+        "status": status,
+        "admission_ready": status == "VERIFIED" and mode == "admission",
         "mode": mode,
         "repo_visibility": repo_visibility,
+        "unverified_reasons": unverified,
         "errors": errors,
         "warnings": warnings,
     }
@@ -187,6 +212,8 @@ def _validate_image(
     manifest: dict[str, Any],
     root: Path,
     external_root: Path | None,
+    mode: str,
+    unverified: list[dict[str, str]],
     errors: list[dict[str, str]],
     warnings: list[dict[str, str]],
 ) -> tuple[int, int, Any] | None:
@@ -218,12 +245,21 @@ def _validate_image(
         _error(errors, "IMAGE_PATH", "image.path", "path is required")
         return None
     if resolution.status == "external-unverified":
-        _warning(
-            warnings,
-            "EXTERNAL_ROOT_NOT_PROVIDED",
-            "image.path",
-            "external root is not provided; image bytes cannot be verified",
-        )
+        _mark_unverified(unverified, "image.path", "external root is not provided")
+        if mode == "admission":
+            _error(
+                errors,
+                "EXTERNAL_ROOT_REQUIRED",
+                "image.path",
+                "admission cannot verify external bytes without --external-root",
+            )
+        else:
+            _warning(
+                warnings,
+                "EXTERNAL_ROOT_NOT_PROVIDED",
+                "image.path",
+                "external root is not provided; image bytes cannot be verified",
+            )
         return None
     if resolution.path is None:
         _error(errors, "IMAGE_PATH", "image.path", "path could not be resolved")
@@ -246,7 +282,7 @@ def _validate_image(
         return None
     if _sha(image.get("sha256")) and _content_sha(content) != image["sha256"]:
         _error(errors, "IMAGE_SHA_MISMATCH", "image.sha256", "image bytes do not match")
-    decoded = _read_gray(path)
+    decoded = _decode_gray_bytes(content)
     if decoded is None:
         _error(errors, "IMAGE_UNREADABLE", "image.path", "image could not be decoded")
         return None
@@ -260,6 +296,8 @@ def _validate_derived(
     root: Path,
     external_root: Path | None,
     image: tuple[int, int, Any] | None,
+    mode: str,
+    unverified: list[dict[str, str]],
     errors: list[dict[str, str]],
     warnings: list[dict[str, str]],
 ) -> Any | None:
@@ -289,12 +327,21 @@ def _validate_derived(
             gray_resolution.message or "path is not allowed",
         )
     elif gray_resolution.status == "external-unverified":
-        _warning(
-            warnings,
-            "EXTERNAL_ROOT_NOT_PROVIDED",
-            "derived.gray8",
-            "external root is not provided; bytes cannot be verified",
-        )
+        _mark_unverified(unverified, "derived.gray8", "external root is not provided")
+        if mode == "admission":
+            _error(
+                errors,
+                "EXTERNAL_ROOT_REQUIRED",
+                "derived.gray8",
+                "admission cannot verify external bytes without --external-root",
+            )
+        else:
+            _warning(
+                warnings,
+                "EXTERNAL_ROOT_NOT_PROVIDED",
+                "derived.gray8",
+                "external root is not provided; bytes cannot be verified",
+            )
     elif gray_resolution.status == "resolved" and gray_resolution.path is not None:
         gray_path = gray_resolution.path
         if not gray_path.is_file():
@@ -308,11 +355,32 @@ def _validate_derived(
             gray_bytes = _read_bytes(gray_path)
             if gray_bytes is None:
                 _error(errors, "DERIVED_UNREADABLE", "derived.gray8", "bytes could not be read")
-            elif (
-                _sha(derived.get("gray8_sha256"))
-                and _content_sha(gray_bytes) != derived["gray8_sha256"]
-            ):
-                _error(errors, "GRAY_SHA_MISMATCH", "derived.gray8_sha256", "bytes do not match")
+            else:
+                gray_image = _decode_gray_bytes(gray_bytes)
+                if gray_image is None:
+                    _error(
+                        errors,
+                        "DERIVED_UNREADABLE",
+                        "derived.gray8",
+                        "gray8 image could not be decoded",
+                    )
+                elif image is not None and (gray_image.shape[1], gray_image.shape[0]) != (
+                    image[0],
+                    image[1],
+                ):
+                    _error(
+                        errors,
+                        "GRAY_DIMENSIONS",
+                        "derived.gray8",
+                        "gray8 dimensions do not match image",
+                    )
+                if (
+                    _sha(derived.get("gray8_sha256"))
+                    and _content_sha(gray_bytes) != derived["gray8_sha256"]
+                ):
+                    _error(
+                        errors, "GRAY_SHA_MISMATCH", "derived.gray8_sha256", "bytes do not match"
+                    )
     binary_resolution = _resolve_path(derived.get("binary_mask"), root, external_root, storage)
     if binary_resolution.status == "invalid":
         _error(
@@ -323,12 +391,21 @@ def _validate_derived(
         )
         return None
     if binary_resolution.status == "external-unverified":
-        _warning(
-            warnings,
-            "EXTERNAL_ROOT_NOT_PROVIDED",
-            "derived.binary_mask",
-            "external root is not provided; bytes cannot be verified",
-        )
+        _mark_unverified(unverified, "derived.binary_mask", "external root is not provided")
+        if mode == "admission":
+            _error(
+                errors,
+                "EXTERNAL_ROOT_REQUIRED",
+                "derived.binary_mask",
+                "admission cannot verify external bytes without --external-root",
+            )
+        else:
+            _warning(
+                warnings,
+                "EXTERNAL_ROOT_NOT_PROVIDED",
+                "derived.binary_mask",
+                "external root is not provided; bytes cannot be verified",
+            )
         return None
     if binary_resolution.path is None:
         return None
@@ -341,7 +418,11 @@ def _validate_derived(
             "declared binary mask file is missing",
         )
         return None
-    binary = _read_gray(binary_path)
+    binary_bytes = _read_bytes(binary_path)
+    if binary_bytes is None:
+        _error(errors, "BINARY_UNREADABLE", "derived.binary_mask", "bytes could not be read")
+        return None
+    binary = _decode_gray_bytes(binary_bytes)
     if binary is None:
         _error(
             errors, "BINARY_UNREADABLE", "derived.binary_mask", "binary mask could not be decoded"
@@ -354,10 +435,7 @@ def _validate_derived(
             errors, "BINARY_DIMENSIONS", "derived.binary_mask", "mask dimensions do not match image"
         )
     if _sha(derived.get("binary_mask_sha256")):
-        binary_bytes = _read_bytes(binary_path)
-        if binary_bytes is None:
-            _error(errors, "DERIVED_UNREADABLE", "derived.binary_mask", "bytes could not be read")
-        elif _content_sha(binary_bytes) != derived["binary_mask_sha256"]:
+        if _content_sha(binary_bytes) != derived["binary_mask_sha256"]:
             _error(
                 errors, "BINARY_SHA_MISMATCH", "derived.binary_mask_sha256", "bytes do not match"
             )
@@ -370,6 +448,9 @@ def _validate_objects(
     external_root: Path | None,
     image: tuple[int, int, Any] | None,
     binary: Any | None,
+    mode: str,
+    repo_visibility: str,
+    unverified: list[dict[str, str]],
     errors: list[dict[str, str]],
     warnings: list[dict[str, str]],
 ) -> None:
@@ -449,6 +530,22 @@ def _validate_objects(
                 _error(
                     errors, "EXTERNAL_EVIDENCE_SHA", f"{base}.completion_sha256", "sha256 required"
                 )
+            authorization = manifest.get("authorization")
+            redistribution = (
+                authorization.get("redistribution") if isinstance(authorization, dict) else None
+            )
+            _validate_completion_source(
+                obj,
+                base,
+                root,
+                external_root,
+                repo_visibility,
+                redistribution,
+                mode,
+                unverified,
+                errors,
+                warnings,
+            )
         if isinstance(polygon, list) and image is not None:
             valid_points = [
                 point
@@ -486,12 +583,21 @@ def _validate_objects(
             )
             continue
         if visible_resolution.status == "external-unverified":
-            _warning(
-                warnings,
-                "EXTERNAL_ROOT_NOT_PROVIDED",
-                f"{base}.visible_mask",
-                "external root is not provided; bytes cannot be verified",
-            )
+            _mark_unverified(unverified, f"{base}.visible_mask", "external root is not provided")
+            if mode == "admission":
+                _error(
+                    errors,
+                    "EXTERNAL_ROOT_REQUIRED",
+                    f"{base}.visible_mask",
+                    "admission cannot verify external bytes without --external-root",
+                )
+            else:
+                _warning(
+                    warnings,
+                    "EXTERNAL_ROOT_NOT_PROVIDED",
+                    f"{base}.visible_mask",
+                    "external root is not provided; bytes cannot be verified",
+                )
             continue
         if visible_resolution.path is None:
             continue
@@ -504,7 +610,11 @@ def _validate_objects(
                 "declared visible mask file is missing",
             )
             continue
-        visible = _read_gray(visible_path)
+        visible_bytes = _read_bytes(visible_path)
+        if visible_bytes is None:
+            _error(errors, "VISIBLE_UNREADABLE", f"{base}.visible_mask", "bytes could not be read")
+            continue
+        visible = _decode_gray_bytes(visible_bytes)
         if visible is None:
             _error(
                 errors, "VISIBLE_UNREADABLE", f"{base}.visible_mask", "mask could not be decoded"
@@ -530,6 +640,100 @@ def _validate_objects(
                 f"{base}.visible_mask",
                 "visible mask escapes binary mask",
             )
+
+
+def _validate_completion_source(
+    obj: dict[str, Any],
+    base: str,
+    root: Path,
+    external_root: Path | None,
+    repo_visibility: str,
+    redistribution: Any,
+    mode: str,
+    unverified: list[dict[str, str]],
+    errors: list[dict[str, str]],
+    warnings: list[dict[str, str]],
+) -> None:
+    source = obj.get("completion_source")
+    if not _non_empty(source):
+        return
+    text = str(source)
+    if text.startswith(EXTERNAL_PREFIX):
+        resolution = _resolve_path(text, root, external_root, "external")
+    elif _looks_like_path(text):
+        resolution = _resolve_path(text, root, external_root, "repo")
+    else:
+        _error(
+            errors,
+            "COMPLETION_SOURCE_PATH_REQUIRED",
+            f"{base}.completion_source",
+            "completion_source must be an external:// or repo-relative path",
+        )
+        return
+    if resolution.status == "invalid":
+        _error(
+            errors,
+            resolution.code or "COMPLETION_SOURCE_INVALID",
+            f"{base}.completion_source",
+            resolution.message or "completion source path is not allowed",
+        )
+        return
+    if resolution.status == "external-unverified":
+        _mark_unverified(unverified, f"{base}.completion_source", "external root is not provided")
+        if mode == "admission":
+            _error(
+                errors,
+                "EXTERNAL_ROOT_REQUIRED",
+                f"{base}.completion_source",
+                "admission cannot verify external completion evidence without --external-root",
+            )
+        else:
+            _warning(
+                warnings,
+                "EXTERNAL_ROOT_NOT_PROVIDED",
+                f"{base}.completion_source",
+                "external root is not provided; completion evidence cannot be verified",
+            )
+        return
+    if (
+        text.startswith(EXTERNAL_PREFIX) is False
+        and repo_visibility == "public"
+        and redistribution != "allowed"
+    ):
+        _error(
+            errors,
+            "INTERNAL_ONLY_COMPLETION_SOURCE",
+            f"{base}.completion_source",
+            "internal-only completion evidence cannot be committed to a public repo",
+        )
+        return
+    if resolution.path is None:
+        return
+    path = resolution.path
+    if not path.is_file():
+        _error(
+            errors,
+            "COMPLETION_SOURCE_MISSING",
+            f"{base}.completion_source",
+            "declared completion evidence file is missing",
+        )
+        return
+    content = _read_bytes(path)
+    if content is None:
+        _error(
+            errors,
+            "COMPLETION_SOURCE_UNREADABLE",
+            f"{base}.completion_source",
+            "completion evidence bytes could not be read",
+        )
+        return
+    if _sha(obj.get("completion_sha256")) and _content_sha(content) != obj["completion_sha256"]:
+        _error(
+            errors,
+            "COMPLETION_SOURCE_SHA_MISMATCH",
+            f"{base}.completion_sha256",
+            "completion evidence bytes do not match",
+        )
 
 
 def _validate_frames(manifest: dict[str, Any], errors: list[dict[str, str]]) -> None:
@@ -574,6 +778,8 @@ def _repository_paths(manifest: dict[str, Any]) -> list[str]:
         for obj in objects:
             if isinstance(obj, dict):
                 _append_repository_path(paths, obj.get("visible_mask"))
+                if obj.get("completion_evidence") == "external":
+                    _append_repository_path(paths, obj.get("completion_source"))
     return paths
 
 
@@ -662,11 +868,18 @@ def _resolve_inside(base: Path, relative: str, escape_code: str) -> _PathResolut
 
 
 def _unsafe_relative_path(text: str) -> str | None:
-    """Reject absolute paths, drive/UNC anchors and parent traversal."""
+    """Reject absolute, drive-relative, UNC, extended and parent paths."""
 
     if not text.strip():
         return "path is empty"
-    pure = PurePosixPath(text.replace("\\", "/"))
+    normalized = text.replace("\\", "/")
+    if WINDOWS_DRIVE_RE.match(text):
+        return "drive-relative or drive-absolute paths are not allowed"
+    if normalized.startswith("//"):
+        return "UNC and extended paths are not allowed"
+    if normalized.startswith("/"):
+        return "absolute paths are not allowed"
+    pure = PurePosixPath(normalized)
     if pure.is_absolute() or pure.anchor:
         return "absolute paths are not allowed"
     if any(part == ".." for part in pure.parts):
@@ -684,10 +897,18 @@ def _read_bytes(path: Path) -> bytes | None:
         return None
 
 
-def _read_gray(path: Path) -> Any | None:
-    cv2, _ = mg._opencv()
-    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
-    return image
+def _decode_gray_bytes(content: bytes) -> Any | None:
+    cv2, np = mg._opencv()
+    buffer = np.frombuffer(content, dtype=np.uint8)
+    return cv2.imdecode(buffer, cv2.IMREAD_GRAYSCALE)
+
+
+def _looks_like_path(text: str) -> bool:
+    return "/" in text or "\\" in text or text.endswith((".json", ".png", ".svg"))
+
+
+def _mark_unverified(unverified: list[dict[str, str]], path: str, reason: str) -> None:
+    unverified.append({"path": path, "reason": reason})
 
 
 def _is_binary(image: Any) -> bool:
@@ -736,7 +957,11 @@ def main(argv: list[str] | None = None) -> int:
         external_root=Path(arguments.external_root) if arguments.external_root else None,
     )
     print(json.dumps(result, indent=2))
-    return 0 if result["ok"] else 1
+    if result["status"] == "VERIFIED":
+        return 0
+    if result["status"] == "UNVERIFIED":
+        return 2
+    return 1
 
 
 if __name__ == "__main__":
