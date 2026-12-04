@@ -15,7 +15,9 @@
 ## 2. 执行
 
 - `manifest_validation.py --repo-visibility public` 对 `internal-only` + 仓库路径返回 `INTERNAL_ONLY_PUBLIC_REPO`。
-- `external://` 路径不解析为仓库文件；提供 `--external-root` 时才做字节校验。
+- A-013：即使图像/Mask 全部是 `external://`，公开仓库 manifest 也不得内联 `complete_polygon`、`holes`、`layer`，否则返回 `INTERNAL_ONLY_INLINE_ANNOTATION`。0.1 没有外部标注引用，因此 internal-only 公开仓库是 fail-closed；0.2 提案见 [A-013.md](../A-013.md)。
+- A-013：`external://` 路径 resolve 后必须仍在 `--external-root` 内；`../`、绝对路径、盘符/UNC 和符号链接/junction 逃逸均拒绝。
+- `external://` 路径不解析为仓库文件；提供 `--external-root` 时才做字节校验。未提供外部根时返回 `EXTERNAL_ROOT_NOT_PROVIDED` warning；提供了但文件缺失时返回 `EXTERNAL_FILE_MISSING` error。
 - `data/a012/external/` 的 `.gitignore` 阻止误提交；外部数据由内部存储/对象存储管理。
 - 公开仓库可包含 schema、通用示例、负向测试夹具；这些夹具必须 `test_fixture: true` 且 `source_kind: "test-fixture"`，不得声称真实照片。
 - 真实照片的 `visible_mask`、`complete_polygon`、`layer` 也可能泄露内容；internal-only 时它们与图像一起外部存储。

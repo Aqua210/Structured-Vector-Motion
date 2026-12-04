@@ -13,8 +13,9 @@ import hashlib
 import json
 import re
 import sys
-from pathlib import Path
-from typing import Any
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any, TypeGuard
 
 import mask_geometry as mg
 
@@ -23,6 +24,22 @@ SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 VISIBILITIES = {"full", "occluded", "cropped", "unknown"}
 EVIDENCE_TYPES = {"none", "manual", "external"}
 REDISTRIBUTIONS = {"allowed", "internal-only", "denied"}
+EXTERNAL_PREFIX = "external://"
+
+
+@dataclass(frozen=True)
+class _PathResolution:
+    """Outcome of admitting one declared path.
+
+    ``status`` is one of ``resolved``, ``missing`` (empty field),
+    ``external-unverified`` (valid ``external://`` reference but no external
+    root) or ``invalid`` (unsafe or inconsistent declaration).
+    """
+
+    status: str
+    path: Path | None = None
+    code: str | None = None
+    message: str | None = None
 
 
 def validate_manifest(
@@ -141,6 +158,7 @@ def _validate_repository_policy(
     if repo_visibility != "public" or redistribution == "allowed":
         return
     repo_paths = _repository_paths(manifest)
+    inline_paths = _inline_annotation_paths(manifest)
     if repo_paths:
         _error(
             errors,
@@ -148,7 +166,15 @@ def _validate_repository_policy(
             "image.path",
             f"non-allowed data cannot be committed to a public repo: {', '.join(repo_paths)}",
         )
-    else:
+    if inline_paths:
+        _error(
+            errors,
+            "INTERNAL_ONLY_INLINE_ANNOTATION",
+            "objects",
+            "non-allowed object structure cannot be inlined in a public repo manifest: "
+            + ", ".join(inline_paths),
+        )
+    if not repo_paths and not inline_paths:
         _warning(
             warnings,
             "EXTERNAL_DATA_ONLY",
@@ -179,22 +205,45 @@ def _validate_image(
         _error(errors, "IMAGE_FORMAT", "image", "color_space and bit_depth are required")
     if not _sha(image.get("sha256")):
         _error(errors, "IMAGE_SHA", "image.sha256", "sha256:<64-hex> required")
-    path = _resolve_path(image.get("path"), root, external_root, storage)
-    if path is None:
-        _error(errors, "IMAGE_PATH", "image.path", "path is missing or escapes the configured root")
+    resolution = _resolve_path(image.get("path"), root, external_root, storage)
+    if resolution.status == "invalid":
+        _error(
+            errors,
+            resolution.code or "IMAGE_PATH",
+            "image.path",
+            resolution.message or "image path is not allowed",
+        )
         return None
-    if not path.exists():
+    if resolution.status == "missing":
+        _error(errors, "IMAGE_PATH", "image.path", "path is required")
+        return None
+    if resolution.status == "external-unverified":
+        _warning(
+            warnings,
+            "EXTERNAL_ROOT_NOT_PROVIDED",
+            "image.path",
+            "external root is not provided; image bytes cannot be verified",
+        )
+        return None
+    if resolution.path is None:
+        _error(errors, "IMAGE_PATH", "image.path", "path could not be resolved")
+        return None
+    path = resolution.path
+    if not path.is_file():
         if storage == "external":
-            _warning(
-                warnings,
-                "EXTERNAL_NOT_VERIFIED",
+            _error(
+                errors,
+                "EXTERNAL_FILE_MISSING",
                 "image.path",
-                "external image is not locally verifiable",
+                "external image is missing under the configured external root",
             )
         else:
             _error(errors, "IMAGE_MISSING_FILE", "image.path", "repo image is missing")
         return None
-    content = path.read_bytes()
+    content = _read_bytes(path)
+    if content is None:
+        _error(errors, "IMAGE_UNREADABLE", "image.path", "image bytes could not be read")
+        return None
     if _sha(image.get("sha256")) and _content_sha(content) != image["sha256"]:
         _error(errors, "IMAGE_SHA_MISMATCH", "image.sha256", "image bytes do not match")
     decoded = _read_gray(path)
@@ -203,7 +252,7 @@ def _validate_image(
         return None
     if (decoded.shape[1], decoded.shape[0]) != (width, height):
         _error(errors, "IMAGE_DIMENSION_MISMATCH", "image", "declared dimensions do not match")
-    return int(width), int(height), decoded
+    return width, height, decoded
 
 
 def _validate_derived(
@@ -231,19 +280,66 @@ def _validate_derived(
             _error(errors, "DERIVED_SHA", f"derived.{key}", "sha256:<64-hex> required")
     image_block = manifest.get("image")
     storage = image_block.get("storage") if isinstance(image_block, dict) else "repo"
-    gray_path = _resolve_path(derived.get("gray8"), root, external_root, storage)
-    if gray_path is None or not gray_path.exists():
-        if gray_path is not None:
-            _warning(warnings, "DERIVED_NOT_VERIFIED", "derived.gray8", "file is absent")
-    elif (
-        _sha(derived.get("gray8_sha256"))
-        and _content_sha(gray_path.read_bytes()) != derived["gray8_sha256"]
-    ):
-        _error(errors, "GRAY_SHA_MISMATCH", "derived.gray8_sha256", "bytes do not match")
-    binary_path = _resolve_path(derived.get("binary_mask"), root, external_root, storage)
-    if binary_path is None or not binary_path.exists():
-        if binary_path is not None:
-            _warning(warnings, "DERIVED_NOT_VERIFIED", "derived.binary_mask", "file is absent")
+    gray_resolution = _resolve_path(derived.get("gray8"), root, external_root, storage)
+    if gray_resolution.status == "invalid":
+        _error(
+            errors,
+            gray_resolution.code or "DERIVED_PATH",
+            "derived.gray8",
+            gray_resolution.message or "path is not allowed",
+        )
+    elif gray_resolution.status == "external-unverified":
+        _warning(
+            warnings,
+            "EXTERNAL_ROOT_NOT_PROVIDED",
+            "derived.gray8",
+            "external root is not provided; bytes cannot be verified",
+        )
+    elif gray_resolution.status == "resolved" and gray_resolution.path is not None:
+        gray_path = gray_resolution.path
+        if not gray_path.is_file():
+            _error(
+                errors,
+                "EXTERNAL_FILE_MISSING" if storage == "external" else "DERIVED_FILE_MISSING",
+                "derived.gray8",
+                "declared gray8 file is missing",
+            )
+        else:
+            gray_bytes = _read_bytes(gray_path)
+            if gray_bytes is None:
+                _error(errors, "DERIVED_UNREADABLE", "derived.gray8", "bytes could not be read")
+            elif (
+                _sha(derived.get("gray8_sha256"))
+                and _content_sha(gray_bytes) != derived["gray8_sha256"]
+            ):
+                _error(errors, "GRAY_SHA_MISMATCH", "derived.gray8_sha256", "bytes do not match")
+    binary_resolution = _resolve_path(derived.get("binary_mask"), root, external_root, storage)
+    if binary_resolution.status == "invalid":
+        _error(
+            errors,
+            binary_resolution.code or "DERIVED_PATH",
+            "derived.binary_mask",
+            binary_resolution.message or "path is not allowed",
+        )
+        return None
+    if binary_resolution.status == "external-unverified":
+        _warning(
+            warnings,
+            "EXTERNAL_ROOT_NOT_PROVIDED",
+            "derived.binary_mask",
+            "external root is not provided; bytes cannot be verified",
+        )
+        return None
+    if binary_resolution.path is None:
+        return None
+    binary_path = binary_resolution.path
+    if not binary_path.is_file():
+        _error(
+            errors,
+            "EXTERNAL_FILE_MISSING" if storage == "external" else "DERIVED_FILE_MISSING",
+            "derived.binary_mask",
+            "declared binary mask file is missing",
+        )
         return None
     binary = _read_gray(binary_path)
     if binary is None:
@@ -258,7 +354,10 @@ def _validate_derived(
             errors, "BINARY_DIMENSIONS", "derived.binary_mask", "mask dimensions do not match image"
         )
     if _sha(derived.get("binary_mask_sha256")):
-        if _content_sha(binary_path.read_bytes()) != derived["binary_mask_sha256"]:
+        binary_bytes = _read_bytes(binary_path)
+        if binary_bytes is None:
+            _error(errors, "DERIVED_UNREADABLE", "derived.binary_mask", "bytes could not be read")
+        elif _content_sha(binary_bytes) != derived["binary_mask_sha256"]:
             _error(
                 errors, "BINARY_SHA_MISMATCH", "derived.binary_mask_sha256", "bytes do not match"
             )
@@ -370,15 +469,40 @@ def _validate_objects(
                     )
         image_block = manifest.get("image")
         storage = image_block.get("storage", "repo") if isinstance(image_block, dict) else "repo"
-        visible_path = _resolve_path(
+        if not _non_empty(obj.get("visible_mask")):
+            continue
+        visible_resolution = _resolve_path(
             obj.get("visible_mask"),
             root,
             external_root,
             storage,
         )
-        if visible_path is None or not visible_path.exists():
-            if visible_path is not None:
-                _warning(warnings, "VISIBLE_NOT_VERIFIED", f"{base}.visible_mask", "file is absent")
+        if visible_resolution.status == "invalid":
+            _error(
+                errors,
+                visible_resolution.code or "VISIBLE_PATH",
+                f"{base}.visible_mask",
+                visible_resolution.message or "path is not allowed",
+            )
+            continue
+        if visible_resolution.status == "external-unverified":
+            _warning(
+                warnings,
+                "EXTERNAL_ROOT_NOT_PROVIDED",
+                f"{base}.visible_mask",
+                "external root is not provided; bytes cannot be verified",
+            )
+            continue
+        if visible_resolution.path is None:
+            continue
+        visible_path = visible_resolution.path
+        if not visible_path.is_file():
+            _error(
+                errors,
+                "EXTERNAL_FILE_MISSING" if storage == "external" else "VISIBLE_FILE_MISSING",
+                f"{base}.visible_mask",
+                "declared visible mask file is missing",
+            )
             continue
         visible = _read_gray(visible_path)
         if visible is None:
@@ -430,43 +554,134 @@ def _validate_frames(manifest: dict[str, Any], errors: list[dict[str, str]]) -> 
 
 
 def _repository_paths(manifest: dict[str, Any]) -> list[str]:
-    paths = []
+    """Return every declared path that would live inside the public repository.
+
+    Classification is per field, not per ``storage`` label: an external-labelled
+    manifest that names a repo-relative derived or visible mask still leaks that
+    file if it is committed.
+    """
+
+    paths: list[str] = []
     image = manifest.get("image")
-    if isinstance(image, dict) and image.get("storage") == "repo":
-        paths.append(str(image.get("path", "")))
+    if isinstance(image, dict):
+        _append_repository_path(paths, image.get("path"))
     derived = manifest.get("derived")
-    if isinstance(derived, dict) and isinstance(image, dict) and image.get("storage") == "repo":
+    if isinstance(derived, dict):
         for key in ("gray8", "binary_mask"):
-            if _non_empty(derived.get(key)):
-                paths.append(str(derived[key]))
+            _append_repository_path(paths, derived.get(key))
     objects = manifest.get("objects", [])
     if isinstance(objects, list):
         for obj in objects:
             if isinstance(obj, dict):
-                path = obj.get("visible_mask")
-                if _non_empty(path) and not str(path).startswith("external://"):
-                    paths.append(str(path))
-    return [path for path in paths if path and not path.startswith("external://")]
+                _append_repository_path(paths, obj.get("visible_mask"))
+    return paths
 
 
-def _resolve_path(value: Any, root: Path, external_root: Path | None, storage: Any) -> Path | None:
+def _append_repository_path(paths: list[str], value: Any) -> None:
+    if _non_empty(value) and not str(value).startswith(EXTERNAL_PREFIX):
+        paths.append(str(value))
+
+
+def _inline_annotation_paths(manifest: dict[str, Any]) -> list[str]:
+    """Return structure-bearing annotation fields inlined in the manifest.
+
+    ``complete_polygon``, ``holes`` and ``layer`` can reconstruct object
+    structure even when every image and mask path is external.
+    """
+
+    paths: list[str] = []
+    objects = manifest.get("objects")
+    if isinstance(objects, list):
+        for index, obj in enumerate(objects):
+            if not isinstance(obj, dict):
+                continue
+            for key in ("complete_polygon", "holes", "layer"):
+                if key in obj:
+                    paths.append(f"objects[{index}].{key}")
+    return paths
+
+
+def _resolve_path(
+    value: Any,
+    root: Path,
+    external_root: Path | None,
+    storage: Any,
+) -> _PathResolution:
     if not _non_empty(value):
-        return None
+        return _PathResolution("missing")
     text = str(value)
     if storage == "external":
-        if not text.startswith("external://"):
-            return None
+        if not text.startswith(EXTERNAL_PREFIX):
+            return _PathResolution(
+                "invalid",
+                code="EXTERNAL_PATH_REQUIRED",
+                message="external storage requires an external:// path",
+            )
+        relative = text[len(EXTERNAL_PREFIX) :]
+        problem = _unsafe_relative_path(relative)
+        if problem is not None:
+            return _PathResolution("invalid", code="EXTERNAL_PATH_INVALID", message=problem)
         if external_root is None:
-            return Path(text)
-        return external_root / text[len("external://") :]
-    if text.startswith("external://"):
-        return None
-    path = (root / text).resolve()
+            return _PathResolution("external-unverified")
+        return _resolve_inside(external_root, relative, "PATH_ESCAPE")
+    if storage == "repo":
+        if text.startswith(EXTERNAL_PREFIX):
+            return _PathResolution(
+                "invalid",
+                code="REPO_PATH_INVALID",
+                message="repo storage must not use an external:// path",
+            )
+        problem = _unsafe_relative_path(text)
+        if problem is not None:
+            return _PathResolution("invalid", code="PATH_ESCAPE", message=problem)
+        return _resolve_inside(root, text, "PATH_ESCAPE")
+    return _PathResolution(
+        "invalid",
+        code="PATH_STORAGE_INVALID",
+        message="storage must be repo or external",
+    )
+
+
+def _resolve_inside(base: Path, relative: str, escape_code: str) -> _PathResolution:
     try:
-        path.relative_to(root.resolve())
+        base_resolved = base.resolve()
+        candidate = (base_resolved / relative).resolve()
+    except (OSError, RuntimeError, ValueError) as error:
+        return _PathResolution(
+            "invalid", code="PATH_INVALID", message=f"path cannot be resolved: {error}"
+        )
+    try:
+        candidate.relative_to(base_resolved)
     except ValueError:
+        return _PathResolution(
+            "invalid",
+            code=escape_code,
+            message="resolved path escapes the configured root",
+        )
+    return _PathResolution("resolved", path=candidate)
+
+
+def _unsafe_relative_path(text: str) -> str | None:
+    """Reject absolute paths, drive/UNC anchors and parent traversal."""
+
+    if not text.strip():
+        return "path is empty"
+    pure = PurePosixPath(text.replace("\\", "/"))
+    if pure.is_absolute() or pure.anchor:
+        return "absolute paths are not allowed"
+    if any(part == ".." for part in pure.parts):
+        return "parent traversal is not allowed"
+    candidate = Path(text)
+    if candidate.is_absolute() or candidate.drive or candidate.root:
+        return "absolute paths are not allowed"
+    return None
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except OSError:
         return None
-    return path
 
 
 def _read_gray(path: Path) -> Any | None:
@@ -492,7 +707,7 @@ def _non_empty(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _positive_int(value: Any) -> bool:
+def _positive_int(value: Any) -> TypeGuard[int]:
     return type(value) is int and value > 0
 
 

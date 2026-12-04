@@ -141,6 +141,8 @@ A-010 的 `naturalistic-synthetic` 数据继续作为离线回归夹具，但**�
 
 公开仓库只允许保存通用 schema、示例和 `external://` 占位。`internal-only` 的真实图像、派生 Mask、可见 Mask 和完整轮廓必须放在外部存储；公开仓库不得包含可还原内容的字节。`data/a012/external/` 已配置 `.gitignore` 防止误提交。
 
+A-013 进一步收紧：公开仓库中的 internal-only manifest 不得内联 `complete_polygon`、`holes`、`layer`；`external://` 路径 resolve 后必须仍在外部根内；仓库缺失的 `gray8`/`binary_mask`/`visible_mask` 是 error，不是 warning。0.1 无外部标注引用，因此 internal-only 公开仓库现在 fail-closed；兼容提案见 [A-013.md](../A-013.md)。
+
 ## 9. 可执行校验
 
 ```powershell
