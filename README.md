@@ -27,6 +27,33 @@ the current frame as SVG. Undo and redo work within the current session.
   checks single-plate translation on the matching local clip and generates
   before/after projects, SVGs, and a research report.
 
+### Create a Group Transform Track
+
+1. In Studio, use **打开工程** to open [Demo 001](demo/001-group-motion/scene.svm.json).
+2. Select **对象组 3** in the layer list. Its members are Signal Left and Signal
+   Right. The Inspector offers `translate.x`, the only channel without a Track
+   in that Group. The initial value is `0`.
+3. Leave the initial value at `0` or enter `0.25` for a visible change. Click
+   **预览建轨**. At `0.25`, use **查看修改前** to compare the frames.
+4. Click **接受修改**. The Inspector and timeline show the new Track and the
+   footer shows the new Revision. Undo removes the Track and its initial
+   Keyframe together. Redo restores the same Revision.
+5. Use **保存工程** and open the saved file. The new Track and its tick-0
+   Keyframe persist. Exporting SVG at the same tick reproduces the frame.
+
+The Inspector offers unoccupied `translate.x`, `translate.y`, `rotation_degrees`,
+and `scale` channels on transformed Groups. The initial Keyframe always belongs
+to tick 0. `linear` is the default interpolation, and `ease-in-out` uses the
+existing smoothstep curve. Scale requires a positive value. Save and export
+use the accepted Document while a preview is active.
+
+The frozen command contract is `group-motion-authoring@0.1` at commit
+`b7b08236b3998094fc101af336f9b0fd44076899`. `POST /api/action` takes the
+current `revision`, `group_id`, `property`, and optional `tick`, `value`, and
+`interpolation` for `preview-create-group-track`. Use `accept-preview` or
+`clear-preview` with the returned `preview.id`. The server derives the timebase
+and the Track and Keyframe IDs. Acceptance records both changes in one Revision.
+
 The current v0.1 draft baseline contains:
 
 - the core model, invariants, and Document Format specification;

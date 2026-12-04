@@ -1,6 +1,6 @@
 # SVM R3-001 · Motion Studio 下一阶段计划
 
-> 2026-12-02 状态快照。上游 `main` 为 `aae591d3b67c8dd8452e7305398a52b5e9a4d400`，[#5](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/5)、[#6](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/6)、[#7](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/7) 已合并。[R4 集成 PR #10](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/10) 承载 Group 四通道建轨与首帧候选，本快照时仍开放并待独立签收。下文为 R3 历史记录。执行前重新核对上游 `main` 和 PR 状态。
+> 2026-12-04 状态校准：[R4 集成 PR #10](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/10) 已合并（`12a0737`）。Demo 001–004 是 Motion 的既有演示素材，不替代 A 领域的视觉重建验收。下文保留 R3 当时的计划和审计基线，不用作全仓路线变更或 R5 补充契约签收。
 
 ## 1. 决策和审计基线
 
