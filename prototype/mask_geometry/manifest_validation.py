@@ -84,6 +84,7 @@ def validate_manifest(
     return {
         "ok": ok,
         "status": status,
+        "verified": status == "VERIFIED",
         "admission_ready": status == "VERIFIED" and mode == "admission",
         "mode": mode,
         "repo_visibility": repo_visibility,
@@ -196,8 +197,8 @@ def _validate_repository_policy(
             errors,
             "INTERNAL_ONLY_INLINE_ANNOTATION",
             "objects",
-            "non-allowed object structure cannot be inlined in a public repo manifest: "
-            + ", ".join(inline_paths),
+            "non-allowed structure or content annotations cannot be inlined in a public repo "
+            "manifest: " + ", ".join(inline_paths),
         )
     if not repo_paths and not inline_paths:
         _warning(
@@ -507,6 +508,13 @@ def _validate_objects(
                 f"{base}.completion_evidence",
                 "none/manual/external required",
             )
+        if evidence != "external" and "completion_source" in obj:
+            _error(
+                errors,
+                "COMPLETION_SOURCE_UNEXPECTED",
+                f"{base}.completion_source",
+                "completion_source is only valid with completion_evidence=external",
+            )
         if visibility != "full" and evidence == "none":
             _error(
                 errors,
@@ -614,6 +622,29 @@ def _validate_objects(
         if visible_bytes is None:
             _error(errors, "VISIBLE_UNREADABLE", f"{base}.visible_mask", "bytes could not be read")
             continue
+        if "visible_mask_sha256" in obj:
+            visible_sha = obj.get("visible_mask_sha256")
+            if not _sha(visible_sha):
+                _error(
+                    errors,
+                    "VISIBLE_SHA",
+                    f"{base}.visible_mask_sha256",
+                    "sha256:<64-hex> required when declared",
+                )
+            elif _content_sha(visible_bytes) != visible_sha:
+                _error(
+                    errors,
+                    "VISIBLE_SHA_MISMATCH",
+                    f"{base}.visible_mask_sha256",
+                    "visible mask bytes do not match",
+                )
+        elif mode == "admission" and storage == "external":
+            _error(
+                errors,
+                "VISIBLE_MASK_SHA_REQUIRED",
+                f"{base}.visible_mask_sha256",
+                "admission requires a content hash for an external visible mask",
+            )
         visible = _decode_gray_bytes(visible_bytes)
         if visible is None:
             _error(
@@ -801,7 +832,7 @@ def _inline_annotation_paths(manifest: dict[str, Any]) -> list[str]:
         for index, obj in enumerate(objects):
             if not isinstance(obj, dict):
                 continue
-            for key in ("complete_polygon", "holes", "layer"):
+            for key in ("complete_polygon", "holes", "layer", "completion_note"):
                 if key in obj:
                     paths.append(f"objects[{index}].{key}")
     return paths
