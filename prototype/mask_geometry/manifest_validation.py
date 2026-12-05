@@ -11,10 +11,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
 import sys
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypeGuard
 
 import mask_geometry as mg
@@ -26,6 +28,12 @@ VISIBILITIES = {"full", "occluded", "cropped", "unknown"}
 EVIDENCE_TYPES = {"none", "manual", "external"}
 REDISTRIBUTIONS = {"allowed", "internal-only", "denied"}
 EXTERNAL_PREFIX = "external://"
+INTERNAL_ONLY_INLINE_FIELDS = (
+    "complete_polygon",
+    "holes",
+    "layer",
+    "completion_note",
+)
 
 
 @dataclass(frozen=True)
@@ -99,6 +107,7 @@ def validate_repository_policy(
 ) -> dict[str, Any]:
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
+    _validate_policy_authorization(manifest, errors)
     _validate_repository_policy(manifest, repo_visibility, errors, warnings)
     return {"ok": not errors, "errors": errors, "warnings": warnings}
 
@@ -160,6 +169,35 @@ def _validate_authorization(manifest: dict[str, Any], errors: list[dict[str, str
             "must be allowed/internal-only/denied",
         )
     if redistribution == "denied":
+        _error(
+            errors,
+            "REDISTRIBUTION_DENIED",
+            "authorization.redistribution",
+            "denied data cannot be used",
+        )
+
+
+def _validate_policy_authorization(manifest: dict[str, Any], errors: list[dict[str, str]]) -> None:
+    """Reject denied or unknown redistribution at the standalone policy gate.
+
+    The policy entry point is not a full admission validator, so it does not
+    require every authorization field. It must still refuse records that are
+    explicitly denied or whose redistribution status is unknown.
+    """
+
+    authorization = manifest.get("authorization")
+    if not isinstance(authorization, dict):
+        _error(errors, "AUTHORIZATION_MISSING", "authorization", "authorization is required")
+        return
+    redistribution = authorization.get("redistribution")
+    if redistribution not in REDISTRIBUTIONS:
+        _error(
+            errors,
+            "REDISTRIBUTION_INVALID",
+            "authorization.redistribution",
+            "must be allowed/internal-only/denied",
+        )
+    elif redistribution == "denied":
         _error(
             errors,
             "REDISTRIBUTION_DENIED",
@@ -277,9 +315,11 @@ def _validate_image(
         else:
             _error(errors, "IMAGE_MISSING_FILE", "image.path", "repo image is missing")
         return None
-    content = _read_bytes(path)
+    base = external_root if storage == "external" else root
+    if base is None:
+        return None
+    content = _read_checked_bytes(path, base, errors, "image.path", "IMAGE_UNREADABLE")
     if content is None:
-        _error(errors, "IMAGE_UNREADABLE", "image.path", "image bytes could not be read")
         return None
     if _sha(image.get("sha256")) and _content_sha(content) != image["sha256"]:
         _error(errors, "IMAGE_SHA_MISMATCH", "image.sha256", "image bytes do not match")
@@ -319,6 +359,7 @@ def _validate_derived(
             _error(errors, "DERIVED_SHA", f"derived.{key}", "sha256:<64-hex> required")
     image_block = manifest.get("image")
     storage = image_block.get("storage") if isinstance(image_block, dict) else "repo"
+    base = external_root if storage == "external" else root
     gray_resolution = _resolve_path(derived.get("gray8"), root, external_root, storage)
     if gray_resolution.status == "invalid":
         _error(
@@ -353,10 +394,12 @@ def _validate_derived(
                 "declared gray8 file is missing",
             )
         else:
-            gray_bytes = _read_bytes(gray_path)
-            if gray_bytes is None:
-                _error(errors, "DERIVED_UNREADABLE", "derived.gray8", "bytes could not be read")
-            else:
+            if base is None:
+                return None
+            gray_bytes = _read_checked_bytes(
+                gray_path, base, errors, "derived.gray8", "DERIVED_UNREADABLE"
+            )
+            if gray_bytes is not None:
                 gray_image = _decode_gray_bytes(gray_bytes)
                 if gray_image is None:
                     _error(
@@ -419,9 +462,12 @@ def _validate_derived(
             "declared binary mask file is missing",
         )
         return None
-    binary_bytes = _read_bytes(binary_path)
+    if base is None:
+        return None
+    binary_bytes = _read_checked_bytes(
+        binary_path, base, errors, "derived.binary_mask", "BINARY_UNREADABLE"
+    )
     if binary_bytes is None:
-        _error(errors, "BINARY_UNREADABLE", "derived.binary_mask", "bytes could not be read")
         return None
     binary = _decode_gray_bytes(binary_bytes)
     if binary is None:
@@ -508,6 +554,20 @@ def _validate_objects(
                 f"{base}.completion_evidence",
                 "none/manual/external required",
             )
+        if "completion_note" in obj and not isinstance(obj.get("completion_note"), str):
+            _error(
+                errors,
+                "COMPLETION_NOTE_INVALID",
+                f"{base}.completion_note",
+                "completion_note must be a string",
+            )
+        if "completion_source" in obj and not isinstance(obj.get("completion_source"), str):
+            _error(
+                errors,
+                "COMPLETION_SOURCE_INVALID",
+                f"{base}.completion_source",
+                "completion_source must be a string path",
+            )
         if evidence != "external" and "completion_source" in obj:
             _error(
                 errors,
@@ -574,7 +634,16 @@ def _validate_objects(
                     )
         image_block = manifest.get("image")
         storage = image_block.get("storage", "repo") if isinstance(image_block, dict) else "repo"
+        containment_base = external_root if storage == "external" else root
+        if "visible_mask" not in obj:
+            continue
         if not _non_empty(obj.get("visible_mask")):
+            _error(
+                errors,
+                "VISIBLE_MASK_INVALID",
+                f"{base}.visible_mask",
+                "visible_mask must be a non-empty string path",
+            )
             continue
         visible_resolution = _resolve_path(
             obj.get("visible_mask"),
@@ -618,9 +687,16 @@ def _validate_objects(
                 "declared visible mask file is missing",
             )
             continue
-        visible_bytes = _read_bytes(visible_path)
+        if containment_base is None:
+            continue
+        visible_bytes = _read_checked_bytes(
+            visible_path,
+            containment_base,
+            errors,
+            f"{base}.visible_mask",
+            "VISIBLE_UNREADABLE",
+        )
         if visible_bytes is None:
-            _error(errors, "VISIBLE_UNREADABLE", f"{base}.visible_mask", "bytes could not be read")
             continue
         if "visible_mask_sha256" in obj:
             visible_sha = obj.get("visible_mask_sha256")
@@ -638,12 +714,12 @@ def _validate_objects(
                     f"{base}.visible_mask_sha256",
                     "visible mask bytes do not match",
                 )
-        elif mode == "admission" and storage == "external":
+        elif mode == "admission":
             _error(
                 errors,
                 "VISIBLE_MASK_SHA_REQUIRED",
                 f"{base}.visible_mask_sha256",
-                "admission requires a content hash for an external visible mask",
+                "admission requires a content hash for a visible mask",
             )
         visible = _decode_gray_bytes(visible_bytes)
         if visible is None:
@@ -749,14 +825,17 @@ def _validate_completion_source(
             "declared completion evidence file is missing",
         )
         return
-    content = _read_bytes(path)
+    containment_base = external_root if text.startswith(EXTERNAL_PREFIX) else root
+    if containment_base is None:
+        return
+    content = _read_checked_bytes(
+        path,
+        containment_base,
+        errors,
+        f"{base}.completion_source",
+        "COMPLETION_SOURCE_UNREADABLE",
+    )
     if content is None:
-        _error(
-            errors,
-            "COMPLETION_SOURCE_UNREADABLE",
-            f"{base}.completion_source",
-            "completion evidence bytes could not be read",
-        )
         return
     if _sha(obj.get("completion_sha256")) and _content_sha(content) != obj["completion_sha256"]:
         _error(
@@ -832,9 +911,16 @@ def _inline_annotation_paths(manifest: dict[str, Any]) -> list[str]:
         for index, obj in enumerate(objects):
             if not isinstance(obj, dict):
                 continue
-            for key in ("complete_polygon", "holes", "layer", "completion_note"):
+            for key in INTERNAL_ONLY_INLINE_FIELDS:
                 if key in obj:
                     paths.append(f"objects[{index}].{key}")
+            if "visible_mask" in obj and not _non_empty(obj.get("visible_mask")):
+                paths.append(f"objects[{index}].visible_mask")
+            if "completion_source" in obj and (
+                not _non_empty(obj.get("completion_source"))
+                or obj.get("completion_evidence") != "external"
+            ):
+                paths.append(f"objects[{index}].completion_source")
     return paths
 
 
@@ -906,6 +992,9 @@ def _unsafe_relative_path(text: str) -> str | None:
     normalized = text.replace("\\", "/")
     if WINDOWS_DRIVE_RE.match(text):
         return "drive-relative or drive-absolute paths are not allowed"
+    windows = PureWindowsPath(text)
+    if windows.drive or windows.root or windows.is_absolute():
+        return "absolute, drive-relative, UNC or extended paths are not allowed"
     if normalized.startswith("//"):
         return "UNC and extended paths are not allowed"
     if normalized.startswith("/"):
@@ -922,10 +1011,74 @@ def _unsafe_relative_path(text: str) -> str | None:
 
 
 def _read_bytes(path: Path) -> bytes | None:
+    """Read one immutable snapshot from a file handle.
+
+    The handle is opened once, checked to be a regular file, and read before
+    closing. A following stat of the path must identify the same file; this
+    rejects a path or link replaced while the handle was open.
+    """
+
     try:
-        return path.read_bytes()
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     except OSError:
         return None
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
+            return None
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            content = handle.read()
+        current = os.stat(path)
+    except OSError:
+        return None
+    finally:
+        os.close(descriptor)
+    if (opened.st_dev, opened.st_ino, opened.st_size) != (
+        current.st_dev,
+        current.st_ino,
+        current.st_size,
+    ):
+        return None
+    return content
+
+
+def _read_checked_bytes(
+    path: Path,
+    base: Path,
+    errors: list[dict[str, str]],
+    field: str,
+    unreadable_code: str,
+) -> bytes | None:
+    """Read once and re-check that the path still resolves inside ``base``.
+
+    The initial containment check happens before the read. This second check
+    catches a path or link component replaced between resolution and read. The
+    returned bytes are the only bytes later hashed or decoded.
+    """
+
+    content = _read_bytes(path)
+    if content is None:
+        _error(errors, unreadable_code, field, "bytes could not be read")
+        return None
+    if not _path_within(path, base):
+        _error(
+            errors,
+            "PATH_ESCAPE",
+            field,
+            "path changed during validation or escapes the configured root",
+        )
+        return None
+    return content
+
+
+def _path_within(path: Path, base: Path) -> bool:
+    try:
+        base_resolved = base.resolve()
+        candidate = path.resolve()
+        candidate.relative_to(base_resolved)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return True
 
 
 def _decode_gray_bytes(content: bytes) -> Any | None:

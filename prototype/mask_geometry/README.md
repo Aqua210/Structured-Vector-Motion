@@ -206,7 +206,7 @@ prototype/mask_geometry/
 - A-011 原生轮廓 vs Python 集合、512–4096 性能、真实照片接入规范：[A-011.md](A-011.md)、[data/a011/REAL_PHOTO_INTAKE.md](data/a011/REAL_PHOTO_INTAKE.md)
 - A-012 非二值/退化/高噪声回归、峰值 RSS、真实照片 Manifest 校验与 internal-only 策略：[A-012.md](A-012.md)、[data/a012/INTERNAL_ONLY_POLICY.md](data/a012/INTERNAL_ONLY_POLICY.md)
 - A-013 Manifest validator 路径安全加固与 internal-only 内联标注拒绝：[A-013.md](A-013.md)
-- A-013.1 外部数据准入 fail-closed、VERIFIED/UNVERIFIED/BLOCKED、TOCTOU、跨平台路径与复审补丁：[A-013.1.md](A-013.1.md)
+- A-013.1 外部数据准入 fail-closed、VERIFIED/UNVERIFIED/BLOCKED、TOCTOU、跨平台路径与 REVIEW-003 复审补丁：[A-013.1.md](A-013.1.md)
 - A-014 Mask→Geometry 几何完整性、生产者选择/回退与跨分辨率性能：[A-014.md](A-014.md)
 
 ---
