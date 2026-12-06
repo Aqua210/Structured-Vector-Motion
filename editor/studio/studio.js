@@ -342,8 +342,11 @@ function renderMotionInspector(panel, owned) {
   const members = group?.members.map(displayName).join(" + ");
   panel.append(element("h3", displayName(selection)));
   panel.append(element("p", camera ? "相机运动" : members || "对象组运动", "op-type"));
+  const groupTargets = state.groupTrackTargets?.[group?.id];
   for (const track of owned) {
     const key = track.keyframes.find((item) => item.tick === state.tick);
+    const canAdd = !key && state.tick > 0 && track.value_type === "number"
+      && groupTargets?.[track.target.property]?.track === track.id;
     const label = trackLabel(track);
     const form = element("form", "", "field track-field");
     form.dataset.track = track.id;
@@ -351,14 +354,22 @@ function renderMotionInspector(panel, owned) {
     input.type = track.value_type === "number" ? "number" : "text";
     input.step = "any";
     input.id = `track-value-${owned.indexOf(track)}`;
-    const value = key?.value ?? state.motionValues?.[track.id];
+    const candidate = state.preview;
+    const value = canAdd && candidate?.kind === "group-keyframe-add"
+      && candidate.track === track.id && candidate.keyframe_tick === state.tick
+      ? candidate.value : key?.value ?? state.motionValues?.[track.id];
     input.value = value ?? "";
-    input.readOnly = !key || track.value_type !== "number";
+    input.readOnly = track.value_type !== "number" || (!key && !canAdd);
     const caption = element("label", label);
     caption.htmlFor = input.id;
     const commit = () => {
       if (input.readOnly || !input.reportValidity() || !Number.isFinite(input.valueAsNumber)) return;
       const next = input.valueAsNumber;
+      if (canAdd) {
+        perform("preview-add-group-keyframe", { track: track.id, value: next },
+          `已预览 Tick ${state.tick} 的 ${label} 关键帧`);
+        return;
+      }
       if (next === key.value) return;
       const preview = group && ["translate.x", "translate.y"].includes(track.target.property)
         && track.keyframes.length > 1;
@@ -373,13 +384,16 @@ function renderMotionInspector(panel, owned) {
       event.preventDefault();
       commit();
     });
-    const save = button(key ? "◆" : "◇", `应用 ${label} 关键帧值`, "outline keyed", commit);
+    const title = canAdd ? `预览添加 ${label} 关键帧` : `应用 ${label} 关键帧值`;
+    const save = button(key ? "◆" : "◇", title, "outline keyed", commit);
     save.disabled = input.readOnly;
     form.append(caption, input, save);
     panel.append(form);
   }
   panel.append(element("p", owned.length
-    ? "◆ 是已记录的关键帧，可直接更改。◇ 显示播放头处的采样值。"
+    ? (groupTargets
+      ? "◆ 更改已有关键帧。◇ 在空闲的非零 Tick 预览添加关键帧。"
+      : "◆ 是已记录的关键帧，可直接更改。◇ 显示播放头处的采样值。")
     : "当前没有运动轨道。", "help"));
   if (group) renderGroupTrackAuthoring(panel, group.id);
 }
@@ -444,18 +458,28 @@ function renderInspector() {
   panel.append(element("p", "✓ 提交基础值。◇ 在当前 Tick 记录关键帧。", "help"));
 }
 
+function playheadEndLimit() {
+  if (state.source) return state.source.lastTick;
+  const hasGroupTrack = Object.values(state.groupTrackTargets ?? {}).some((targets) =>
+    Object.values(targets).some((target) => target.track !== null));
+  return hasGroupTrack ? null : state.authoredEndTick;
+}
+
 function renderTimeline() {
   const target = $("tracks");
   const all = tracks();
   const items = selectedOnly ? all.filter((track) => trackOwner(track) === selection) : all;
   const last = all.reduce((latest, item) => Math.max(latest, item.keyframes.at(-1)?.tick ?? 0), 0);
   timelineStart = state.source?.firstTick ?? 0;
-  timelineEnd = state.source?.lastTick ?? state.authoredEndTick ?? Math.max(timebase() * 4, last, state.tick);
+  const limit = playheadEndLimit();
+  const authoredEnd = state.authoredEndTick;
+  timelineEnd = limit ?? (authoredEnd == null
+    ? Math.max(timebase() * 4, last, state.tick) : Math.max(authoredEnd, state.tick));
   const extent = Math.max(1, timelineEnd - timelineStart);
   $("timeline-range").min = timelineStart;
   $("timeline-range").max = timelineEnd;
   $("tick").min = timelineStart;
-  $("tick").max = state.source?.lastTick ?? state.authoredEndTick ?? maxTick;
+  $("tick").max = limit ?? maxTick;
   $("selected-tracks").setAttribute("aria-pressed", String(selectedOnly));
   target.replaceChildren();
   for (const track of items) {
@@ -531,9 +555,14 @@ function renderProject() {
   const preview = state.preview;
   $("preview-controls").hidden = !preview;
   if (preview) {
-    $("preview-summary").textContent = preview.kind === "group-track-create"
-      ? `建轨预览 · ${displayName(preview.group_id)} · ${parameterNames[preview.property]} · Tick 0 = ${preview.value} · ${interpolationNames[preview.interpolation]}`
-      : "预览对象位移，保留其他关键帧";
+    let summary = "预览对象位移，保留其他关键帧";
+    if (preview.kind === "group-track-create") {
+      summary = `建轨预览 · ${displayName(preview.group_id)} · ${parameterNames[preview.property]} · Tick 0 = ${preview.value} · ${interpolationNames[preview.interpolation]}`;
+    } else if (preview.kind === "group-keyframe-add") {
+      const track = tracks().find((item) => item.id === preview.track);
+      summary = `添加关键帧 · ${displayName(trackOwner(track))} · ${trackLabel(track)} · Tick ${preview.keyframe_tick} = ${preview.value}`;
+    }
+    $("preview-summary").textContent = summary;
   }
   for (const id of ["import", "rect", "ellipse", "fill"]) {
     $(id).disabled = Boolean(state.source);
@@ -563,7 +592,7 @@ async function drainFrames() {
     while (requestedTick !== state.tick && !editing && sequence === editSequence) {
       const next = await request(`/api/state?tick=${requestedTick}`);
       if (editing || sequence !== editSequence) break;
-      if (updateState(next)) {
+      if (updateState(next) || state.tick > timelineEnd) {
         renderProject();
       } else {
         renderCanvas();
@@ -585,8 +614,8 @@ async function drainFrames() {
 
 function seek(value, keepPlaying = false) {
   if (!state || editing || drag || !Number.isInteger(value) || value < 0 || value > maxTick) return;
-  if ((state.source || state.authoredEndTick !== null && state.authoredEndTick !== undefined)
-    && (value < timelineStart || value > timelineEnd)) {
+  const limit = playheadEndLimit();
+  if (limit != null && (value < timelineStart || value > limit)) {
     $("tick").value = state.tick;
     return;
   }
