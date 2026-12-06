@@ -1,0 +1,54 @@
+# SVM R6 · Group Motion 后续关键帧
+
+## 1. 立项与契约签收
+
+派工基线与立项时上游 `main` 均为 `c3f02a69ef3b9b16e10d3a1e7b843be54a0f83cc`。四格 [基线 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47519843389) 通过。PR #10 最终 HEAD 为 `71f62f3fd265a0c5ed1a378d60746be6989338d5`，R5 通过 `12a0737cf53c4155edb07e8ecef46e847a408a32` 入库，该合并提交有独立的 [main CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47179367230)。
+
+策划签收文档线提交 **`c877f0c9a28c6e357d2426cdbffc4643d14ea1bd`** 的第 1–6 节为 R6 冻结契约，包括动作名 `preview-add-group-keyframe` 和 `preview.kind = group-keyframe-add`。该提交的 DRAFT 页首为起草记录，本节是针对该确切 SHA 的签收记录。普通候选沿用 `accept-preview` 和 `clear-preview`。 [R6 契约](../technical/group-motion-keyframe-authoring-r6.md)
+
+R5 §7 已签收版本为 `4c68db05a8716be4086baee6d8ccb4811da8e661`。PR #15 文档头 `97aece0763ded8e34539364a7c7d73bc44698e2e` 随派工基线入库，保留 §8 的 DRAFT 状态并作为历史证据索引。 [R1 冻结契约与 R5 记录](../technical/group-motion-authoring-r1-frozen.md)
+
+## 2. 产品范围与责任
+
+Studio 已经支持 Group 四通道建轨和 tick 0 首帧。基线复测使用 Spec 31 四通道工程，在空白 tick 1 对每种轨道发出已有改值动作和拟新增动作，均返回 HTTP 400，已接受状态保持一致。Core 已能借助 `ProposalAcceptor` 无副作用地验证单项 `AddKeyframeChange`。 [Spec 31](../../spec/31-group-transform-motion.md) · [Demo 001](../../demo/001-group-motion/) · [Core 实现](../../svm/revisions.py) · [Studio Session](../../svm/editor_motion.py)
+
+R6 在普通工程的已有 Group 数值轨道于 `1..1_000_000` 的空闲整数 tick 插入一枚关键帧。用户在 Inspector 输入 `translate.x`、`translate.y`、`rotation_degrees` 或 `scale` 的值，获取候选，随后明确接受或取消。候选锁定位置，即使播放头移动。接受通过现有 Studio Session、`ProposalAcceptor` 和 `RevisionStore` 落一个 Change、一个 Transaction、一个子 Revision。运行时、历史和保存分别使用同一个 Session 的已接受状态与候选状态。
+
+| 职责 | 分支 | 文件及交付 |
+| --- | --- | --- |
+| 策划与集成 | `agent/planning-r6-group-keyframes`、`codex/r6-group-keyframes-integration` | 本台账、确切 SHA 签收、集成与发布。 |
+| 文档 | `agent/docs-r6-group-keyframe-contract` | 冻结契约与验收案例。 |
+| 实践 | `codex/r6-group-keyframes` | Session 候选、Studio HTTP 与 Inspector 接线。复用已有 Core、Schema、Studio scale 检查和 UI 控件。 |
+| CI | `codex/r6-group-keyframes-tests` | 独立 HTTP 回归、真实浏览器脚本及验收证据。 |
+| 独立审查 | `agent/review-r6-group-keyframes` | 审核候选与冻结契约、先前边界及并行任务的差异，提供针对确切候选的审核提交。 |
+
+## 3. 验收门禁
+
+| 验收 | 通过条件 |
+| --- | --- |
+| 四通道 | 复用 Demo 001 和 Spec 31。覆盖区间内和末键后添加、碰撞时稳定 Keyframe ID、插入值等于该 tick 当前采样值、原有 linear／ease-in-out 记录与样式保持。 |
+| 两阶段提交 | 预览使用真 Proposal 校验且无持久写入。接受仅消费当前预览，插入位置保持不变。在预览时保存和导出得到已接受快照；接受后、取消后，以及重开后分别验证。 |
+| 失败原子性 | 无效字段、重复 tick、Phase 1 对照工程和正常 open 的 Schema 拒绝返回 400。Core 有效的注入夹具触发真实 Policy 403。过期 Revision 或候选返回 409。逐项检查 Document、head、历史、DAG 和活动候选。 |
+| 并发与历史 | 替换、取消、重开、历史导航后旧 token 失效。并发接受同一候选只提交一次。Undo/Redo 回放确切 Revision，准备阶段错误可原态重试。 |
+| Scale | 预览和接受都使用 R5 §7 全区间证明，覆盖插入点、两相邻区间、末键后保持、Camera、组合变换和重开渲染。至少一例候选只在其它有效时点失败。 |
+| 回归 | 锚定预览、R5 建轨、已有键编辑、片段、普通/受控开档、正式导出与 Core Golden 保持已验收行为。 |
+| 候选证据 | 同一完整 SHA 通过 GitHub Actions 的 Ubuntu/Windows × Python 3.11/3.12 四格、真实浏览器、独立审查。 |
+| 发布 | 重拉 upstream `main` 并检查完整差异，在干净的本地 `main` 汇入候选并完成最终验证。遇上游前进时先同步并对新候选重验。门禁全绿后直接非强制推送上游，再核对远端 SHA 和 main CI。 |
+
+## 4. 并行任务与后续顺序
+
+- #9 单独跟踪 `KeyframeCandidateTrack` provenance 的正常 open 缺口。Core 与候选推广器已认识该来源，公开 JSON Schema 仍拒绝。 [推广器](../../svm/adapters/keyframe_candidates.py) · [Schema](../../schema/svm-document-v0.1.schema.json)
+- PR #14 在 `39e139b373cbe78df452372a66074a5c26fc33b1` 处理 A、B、C 协作说明，按其自身 CI 和审查验收。 [PR #14](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/14)
+- PR #16 在 `cbf74d2494b2107aff4e89366d7672d7844ed2de` 验收 Mask → Geometry 的 A-013.1／A-014，保留其独立视觉门禁。 [PR #16](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/16)
+- C R1-002 保持 DRAFT，G1 与 Phase 1 D1 分别验收。后续 Motion Studio 顺序为已有关键帧编辑统一、Style/Opacity、Camera。继续复用 Demo 001–004 与现有 Core。
+
+## 5. 提交与证据
+
+| 项目 | 完整 SHA 或状态 |
+| --- | --- |
+| 冻结契约 | `c877f0c9a28c6e357d2426cdbffc4643d14ea1bd` |
+| 实践 | 待交付 |
+| 独立测试 | 待交付 |
+| 集成候选 | 待组装 |
+| 独立审查 | 待候选 |
+| main | 待同一候选完成四格 CI、浏览器及独立审查 |
