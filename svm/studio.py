@@ -345,8 +345,8 @@ class Studio:
 
     def _preview_state(self, prepared: StudioPreparedEdit, tick: int) -> dict[str, Any]:
         preview = {"id": prepared.preview_id, "svg": self._render(prepared.scene(tick), self.box)}
-        if prepared.group_track is not None:
-            return {**preview, **prepared.group_track}
+        if prepared.group_preview is not None:
+            return {**preview, **prepared.group_preview}
         if prepared.contract is None:
             raise ValueError("无效的工作台预览")
         scope = prepared.contract.regeneration_scope[0]
@@ -355,27 +355,27 @@ class Studio:
     def _show_preview(self, prepared: StudioPreparedEdit, tick: int) -> dict[str, Any]:
         self._check_group_scale(prepared)
         preview = self._preview_state(prepared, tick)
-        state = self._project(
-            self.store.get_document(self.head), tick, self.session.studio_scene(tick), self.box
+        scene = (
+            self.session.studio_scene_for_edit(tick)
+            if prepared.adds_group_keyframe
+            else self.session.studio_scene(tick)
         )
+        state = self._project(self.store.get_document(self.head), tick, scene, self.box)
         state["preview"] = preview
         self.session.set_studio_preview(prepared)
         return state
 
     def _check_group_scale(self, prepared: StudioPreparedEdit) -> None:
-        created = prepared.group_track
-        if created is not None and created["property"] != "scale":
-            return
-        edited = {
+        tracks = {
             change.track_id
             for change in prepared.proposal.transaction.changes
-            if isinstance(change, SetKeyframeValueChange)
+            if isinstance(change, (AddKeyframeChange, SetKeyframeValueChange))
         }
-        if created is None and not edited:
+        if not tracks:
             return
         document = prepared.document
-        if created is None and not any(
-            track["id"] in edited
+        if not any(
+            track["id"] in tracks
             and track["target"].get("group")
             and track["target"]["property"] == "scale"
             for track in document.get("animation", {}).get("content", [])
@@ -389,12 +389,17 @@ class Studio:
     def _accept_edit(
         self, prepared: StudioPreparedEdit, tick: int, *, fit: bool = False
     ) -> dict[str, Any]:
-        self._check_group_scale(prepared)
-        scene = prepared.scene(tick)
-        box = _fit(scene) if fit else self.box
-        # Prepare the accepted projection before allowing the Proposal to write a Revision.
-        state = self._project(prepared.document, tick, scene, box)
-        revision = self.session.accept_studio_edit(prepared)
+        box = self.box
+
+        def project(candidate: StudioPreparedEdit) -> dict[str, Any]:
+            nonlocal box
+            self._check_group_scale(candidate)
+            scene = candidate.scene(tick)
+            if fit:
+                box = _fit(scene)
+            return self._project(candidate.document, tick, scene, box)
+
+        revision, state = self.session.accept_studio_edit(prepared, project)
         self.box = box
         state.update(revision=revision.revision_id, undo=bool(revision.parent_ids), redo=False)
         return state
@@ -425,13 +430,20 @@ class Studio:
         document = self.store.get_document(self.head)
         if action == "clear-preview":
             active = self.session.studio_preview
-            ordinary = active is not None and active.group_track is not None
-            state = self._project(document, tick, self.session.studio_scene(tick), self.box)
+
+            def project() -> dict[str, Any]:
+                scene = (
+                    self.session.studio_scene_for_edit(tick)
+                    if active is not None and active.adds_group_keyframe
+                    else self.session.studio_scene(tick)
+                )
+                return self._project(document, tick, scene, self.box)
+
             if "preview" in payload:
-                self.session.clear_studio_preview(payload["preview"])
+                state = self.session.clear_studio_preview(project, payload["preview"])
             else:
-                self.session.clear_studio_preview()
-            if not ordinary:
+                state = self.session.clear_studio_preview(project)
+            if active is None or active.group_preview is None:
                 self.pending_segment = None
             return state
         if action in {"prepare-segment", "prepare-demo-segment"}:
@@ -451,10 +463,25 @@ class Studio:
             return self._show_preview(self._preview_keyframe(document, payload, tick), tick)
         if action == "preview-create-group-track":
             return self._preview_group_track(payload, tick)
-        if action == "accept-preview":
-            return self._accept_edit(
-                self.session.require_studio_preview(payload.get("preview")), tick
+        if action == "preview-add-group-keyframe":
+            if self.comparing:
+                raise ValueError("受控视频对照模式不支持添加对象组关键帧")
+            if payload.keys() != {"action", "revision", "track", "tick", "value"}:
+                raise ValueError("添加对象组关键帧需要轨道、插入时间和数值")
+            prepared = self.session.prepare_group_keyframe(
+                payload["track"], tick, payload["value"], ACTOR
             )
+            return self._show_preview(prepared, tick)
+        if action == "accept-preview":
+            prepared = self.session.require_studio_preview(payload.get("preview"))
+            if prepared.adds_group_keyframe and payload.keys() - {
+                "action",
+                "revision",
+                "preview",
+                "tick",
+            }:
+                raise ValueError("接受对象组关键帧预览时不能改写候选")
+            return self._accept_edit(prepared, tick)
         if action == "recovery":
             self._prepare_reference()
             reference = self._load_reference()
@@ -856,7 +883,10 @@ class StudioHandler(MotionEditorHandler):
             "inspect-guided-source",
         }:
             raise ValueError("普通编辑请求超过 2 MiB 上限")
-        return self.studio.action(payload)
+        try:
+            return self.studio.action(payload)
+        except OverflowError as exc:
+            raise ValueError("数值超出工作台可渲染范围") from exc
 
 
 def create_server(
