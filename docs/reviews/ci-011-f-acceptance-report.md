@@ -1,100 +1,49 @@
-# SVM-CI-011-F · A 域最终 CI 验收报告
+# SVM-CI-011-F · A 域最终候选 CI 验收报告
 
-日期：2026-12-05
-仓库：`https://github.com/Aqua210/Structured-Vector-Motion`
-状态：**BLOCKED / NOT_RUN**（未开始最终签收测试）
+**R05 核验日期为 2026-12-06。A-013.1 与 A-014 的候选四平台 CI 均为 `NOT_RUN`，A 域正式签收仍为 `BLOCKED`。** 两份独立复审已经完成，均要求修订。仓库最新的 CI #17 有四份可核对的 job 日志，均绑定另一提交。本文供审查线复核。
 
-## 1. 候选 SHA 与分支
+## 候选、远端与独立复审
 
-| 项目 | SHA / 分支 | 状态 |
+| 对象 | 完整 commit SHA | 本轮核实结果 |
 | --- | --- | --- |
-| A-013.1 候选 | `fdac46f100ca3bff4b90aca42740ff312c4deeab` | 本地 `codex/a0131-review-fix`，未推送 |
-| A-014 候选 | `7d9de1cb8bf71e00e7031fa910dee16659c5ca02` | 本地 `codex/a014-geometry-acceptance`，未推送；包含 A-013.1 候选 |
-| 当前主工作区分支 | `codex/a0131-review-fix` @ `fdac46f` | 代码干净 |
-| A-014 工作区 | `C:\Users\85290\Desktop\创新创业项目\SVM-A014-acceptance` @ `7d9de1c` | 代码干净 |
-| 远端唯一相关分支 | `origin/codex/a-013.1-a-014` = `cbf74d2` | 不是最终候选 |
+| Aqua210 远端 main | `a72b9962e78b6b1abbf3d0f188f5b6ac14f5056b` | `git ls-remote --heads origin` 实查；该 SHA 的 push run 为 [CI #15](https://github.com/Aqua210/Structured-Vector-Motion/actions/runs/47314294625) |
+| A-013.1 最终送审候选 | `fdac46f100ca3bff4b90aca42740ff312c4deeab` | R03 以此 SHA 独立检出，结论 **RETURN FOR REVISION**。该对象可经远端分支头 `282bcb1` 到达；无精确 SHA 的 CI |
+| A-014 最终送审候选 | `7d9de1cb8bf71e00e7031fa910dee16659c5ca02` | R04 以此 SHA 独立检出，结论 **RETURN FOR REVISION**。本地 `codex/a014-geometry-acceptance` 指向此提交，直接父提交为 A-013.1 候选；无精确 SHA 的 CI |
+| 远端 `codex/a-013.1-a-014` | `cbf74d2494b2107aff4e89366d7672d7844ed2de` | 该 SHA 的运行是 [CI #16](https://github.com/Aqua210/Structured-Vector-Motion/actions/runs/47367910727)，早于两份复审的候选 |
+| 远端 `codex/a0131-review-fix` | `282bcb1fe7be38c784f0551d0c37ab5fb2baa3a4` | 最新 [CI #17](https://github.com/Aqua210/Structured-Vector-Motion/actions/runs/47483149403) 实际 checkout。相对 `fdac46f` 仅新增两份 CI 文档；与 `7d9de1c` 为同父的不同提交 |
 
-四个平台应使用同一候选 `7d9de1c`（含 `fdac46f`）。当前无法确认，因为该 SHA 未推送，GitHub Actions 没有对应运行。
+R03 在 A-013.1 的授权与来源核验、NTFS ADS 等方面仍发现准入缺口。R04 对 A-014 的 native fallback、阈值依据和性能可复现性要求修订。两份本地复审有各自的测试记录；此表中的 `NOT_RUN` 专指 GitHub Actions 候选矩阵。[R03 独立复审](../../../SVM-A-R03-A013.1-review/SVM-A-R03-report.md) · [R04 独立复审](../../../SVM-A-R04/A-014-independent-review.md)
 
-## 2. 独立审查报告
+## 两个最终候选的四平台结果
 
-| 候选 | 审查报告 | 结论 |
-| --- | --- | --- |
-| A-013.1 | `C:\Users\85290\Desktop\创新创业项目\REVIEW-003-70a401f\REVIEW-003.md` | `CHANGES_REQUIRED`（基线 `70a401f`）；`fdac46f` 是整改提交，独立复审尚未完成 |
-| A-014 | 未找到 | 无独立审查报告；A-014 文档 §9 明确“交给独立审查线”，§7 记录 A-013.1 复审仍待确认 |
+下列每格涵盖主测试、A 域原型测试、Armor、Ruff format、Ruff lint、Pyright 和媒体完整解码。已按完整 SHA 分别查询 workflow 配置的 `push` 和 `pull_request` 事件，两候选各自的两类查询均返回空列表。
 
-补充：`docs/reviews/ci-011-f-review.md`（未跟踪）审查的是候选 `70a401f` 的 CI-011 历史运行，**不是** `fdac46f`/`7d9de1c` 的独立审查，不能替代。
+| 平台 | Python | A-013.1 · `fdac46f100ca3bff4b90aca42740ff312c4deeab` | A-014 · `7d9de1cb8bf71e00e7031fa910dee16659c5ca02` |
+| --- | --- | --- | --- |
+| Ubuntu | 3.11 | NOT_RUN | NOT_RUN |
+| Ubuntu | 3.12 | NOT_RUN | NOT_RUN |
+| Windows | 3.11 | NOT_RUN | NOT_RUN |
+| Windows | 3.12 | NOT_RUN | NOT_RUN |
 
-A-013.1 文档 §11 明确：“提交到 `codex/a0131-review-fix` 后停止，等待独立复审线复核；不宣布正式验收通过，未合并。”
-A-014 文档 §9 明确：“交给 CI 测试线与独立审查线。不宣布正式验收通过；不提交、不合并。A-013.1 的独立复审结论仍待审查线确认。”
+以上八个候选与平台组合均无 workflow run ID、无 job ID。各项测试的总数、通过数、失败数和跳过数均为 **N/A**，跳过原因也为 **N/A**。没有 runner 输出可用于判断媒体依赖或失败原因，也没有候选失败日志 artifact。[A-013.1 精确 SHA 查询](https://api.github.com/repos/Aqua210/Structured-Vector-Motion/actions/runs?head_sha=fdac46f100ca3bff4b90aca42740ff312c4deeab) · [A-014 精确 SHA 查询](https://api.github.com/repos/Aqua210/Structured-Vector-Motion/actions/runs?head_sha=7d9de1cb8bf71e00e7031fa910dee16659c5ca02)
 
-因此两项候选均未完成独立审查前提，按任务要求不得开始最终签收测试。
+## 最新实际运行：CI #17，仅归属其 checkout SHA
 
-## 3. GitHub Actions Run
+以下四行共同绑定完整 SHA **`282bcb1fe7be38c784f0551d0c37ab5fb2baa3a4`**、workflow run ID **`47483149403`**。已重新核对仓库 Actions 列表、该 SHA 的 push run、各 job 的 checkout SHA、测试摘要及步骤结论。三个测试列均按 **总数 / 通过 / 失败或错误 / 跳过** 记录。最后一列依次为 Ruff format、Ruff lint、Pyright。[仓库运行列表](https://github.com/Aqua210/Structured-Vector-Motion/actions) · [CI #17](https://github.com/Aqua210/Structured-Vector-Motion/actions/runs/47483149403)
 
-- 候选 `fdac46f` / `7d9de1c`：**无 Run URL**。分支未推送，远端不存在对应 ref。
-- `origin/codex/a-013.1-a-014` 仅有 `cbf74d2`，不是最终候选。
-- 历史参考（**不合格**）：`70a401f` 的 [run 47267967336](https://github.com/Aqua210/Structured-Vector-Motion/actions/runs/47267967336)，四组 job 成功；按任务第 7 条，不能代替新候选 SHA 的结果。
-- GitHub Actions API 查询返回 HTTP 403（未认证/被限流），未能进一步枚举运行。
+| 平台 | Python | Job ID 与日志 | 主测试 | A 域 | Armor | format / lint / Pyright |
+| --- | --- | --- | --- | --- | --- | --- |
+| Ubuntu | 3.11 | [145558549720](https://github.com/Aqua210/Structured-Vector-Motion/actions/runs/47483149403/job/145558549720) | 573 / 572 / 0 / 1 | 137 / 137 / 0 / 0 | 7 / 7 / 0 / 0 | 成功 / 成功 / 成功 |
+| Ubuntu | 3.12 | [145558549354](https://github.com/Aqua210/Structured-Vector-Motion/actions/runs/47483149403/job/145558549354) | 573 / 572 / 0 / 1 | 137 / 137 / 0 / 0 | 7 / 7 / 0 / 0 | 成功 / 成功 / 成功 |
+| Windows | 3.11 | [145558549682](https://github.com/Aqua210/Structured-Vector-Motion/actions/runs/47483149403/job/145558549682) | 573 / 572 / 0 / 1 | 137 / 137 / 0 / 0 | 7 / 7 / 0 / 0 | 成功 / 成功 / 成功 |
+| Windows | 3.12 | [145558549660](https://github.com/Aqua210/Structured-Vector-Motion/actions/runs/47483149403/job/145558549660) | 573 / 572 / 0 / 1 | 137 / 137 / 0 / 0 | 7 / 7 / 0 / 0 | 成功 / 成功 / 成功 |
 
-## 4. 四平台结果
+**媒体解码。** 每个 job 唯一跳过的测试都是 `test_c7_video_restoration.C7RestorationTests.test_exported_video_fully_decodes`，日志原因为 `FFmpeg/PyAV media tools unavailable`。同一用例在四个环境各跳过一次，均未计入通过。A 域与 Armor 均无失败或跳过。四组 A 域失败日志上传步骤因条件不成立而跳过，run 的 artifact 数为 0。[CI #17 artifacts](https://api.github.com/repos/Aqua210/Structured-Vector-Motion/actions/runs/47483149403/artifacts)
 
-| 平台 | 候选 SHA | 结果 | 通过/跳过/失败 | 耗时 |
-| --- | --- | --- | --- | --- |
-| Ubuntu + Python 3.11 | `7d9de1c`（计划） | **NOT_RUN** | N/A | N/A |
-| Ubuntu + Python 3.12 | `7d9de1c`（计划） | **NOT_RUN** | N/A | N/A |
-| Windows + Python 3.11 | `7d9de1c`（计划） | **NOT_RUN** | N/A | N/A |
-| Windows + Python 3.12 | `7d9de1c`（计划） | **NOT_RUN** | N/A | N/A |
+## 历史差异与待复核项
 
-未执行原因：候选未推送，无法触发 GitHub Actions；独立审查未完成，最终签收测试不得开始。未将 skipped 记为 passed，也未伪造通过记录。
+- [CI-011-F 首次四平台签收](ci-011-a-domain-actions-report.md)与[其独立复核](ci-011-f-review.md)对应 `70a401f817551cbeee7cfc160e476dbdc32c354d` 的 [CI #14](https://github.com/Aqua210/Structured-Vector-Motion/actions/runs/47267967336)，当时各组 A 域 87 项。#17 各组实际为 137 项。两个 run 均有各自的 C7 解码跳过记录。
+- 上一版最终验收报告中“独立复审尚未完成、远端只有旧分支、Actions 查询受限”的描述已更新。本轮直接取得了 R03、R04、远端引用，以及 #17 的运行记录。两份复审的退修结论和两候选的 CI 缺口分别保留。
+- **未完成测试清单**：两个候选在四个平台的主测试、A 域、Armor、Ruff format、Ruff lint、Pyright、C7 媒体解码，以及 workflow 中的 CLI、Golden、OpenCV、结构关系检查，均缺少同 SHA 的 Actions 记录。#17 自身仍缺少四个平台的 C7 完整解码通过记录。后续整改若产生新 SHA，复审与 CI 均须按新 SHA 重新绑定。
 
-## 5. 测试项状态
-
-按 `.github/workflows/ci.yml` 的全部要求：
-
-| 测试项 | 状态 | 说明 |
-| --- | --- | --- |
-| Ruff format | **NOT_RUN** | 无候选 CI 运行 |
-| Ruff lint | **NOT_RUN** | 无候选 CI 运行 |
-| Pyright | **NOT_RUN** | 无候选 CI 运行 |
-| 全项目 unittest | **NOT_RUN** | 无候选 CI 运行 |
-| A 域 mask_geometry 全部测试 | **NOT_RUN** | 无候选 CI 运行 |
-| 既有 Armor 测试 | **NOT_RUN** | 无候选 CI 运行 |
-| CLI 测试 | **NOT_RUN** | 无候选 CI 运行 |
-| Golden 测试 | **NOT_RUN** | 无候选 CI 运行 |
-| OpenCV 测试 | **NOT_RUN** | 无候选 CI 运行 |
-| 结构关系测试 | **NOT_RUN** | 无候选 CI 运行 |
-
-## 6. 环境依赖
-
-- 当前 Windows 本地：无 `ffmpeg`、无 `ffprobe`；`av`（PyAV）未安装；`imageio_ffmpeg` 未安装。
-- 历史 `70a401f` CI：四组主测试均为 `Ran 573 tests`、`OK (skipped=1)`；唯一 skip 是 C7 `test_exported_video_fully_decodes`，原因是 `FFmpeg/PyAV media tools unavailable`。该 skip 不计为通过，且仅属于历史候选。
-- 新候选的四平台环境依赖未执行、未验证。
-
-## 7. 失败日志
-
-- 候选 `fdac46f` / `7d9de1c`：无失败日志（未运行）。
-- 历史 `70a401f`：run `47267967336` 四组成功，无失败 job；1 个媒体解码 skip。
-
-## 8. 最终结论
-
-**未通过 / NOT_RUN / BLOCKED。**
-
-原因不是测试失败，而是最终签收前提未满足：
-
-1. A-013.1 的 `REVIEW-003` 结论为 `CHANGES_REQUIRED`；`fdac46f` 整改后尚无独立复审报告。
-2. A-014 没有独立审查报告。
-3. `fdac46f` / `7d9de1c` 均未推送，无 GitHub Actions run，四平台无法执行。
-4. 历史 `70a401f` 运行按任务规则不能替代新候选。
-5. FFmpeg/PyAV 在现有环境缺失，媒体解码只能记为 skip，不能记为通过。
-
-## 9. 解除阻塞所需
-
-1. 对 `fdac46f` 完成 A-013.1 独立复审并出具报告。
-2. 对 `7d9de1c` 完成 A-014 独立审查并出具报告。
-3. 将同一候选 `7d9de1c` 推送到远端分支，触发 GitHub Actions。
-4. 在四平台用同一 SHA 执行全部测试，保留完整日志与 Run URL。
-5. 更新 A-014 文档：文档开头仍写“尚未提交、不是密封候选”，与已提交的 `7d9de1c` 不一致。
-6. 记录/补齐 FFmpeg/PyAV 环境；未执行媒体解码必须保持 skip，不得签为通过。
-
-本报告未修改实现代码、未推送、未合并、未运行候选测试。
+本轮仅更新本报告，未触发远端 workflow，未推送或合并。等待审查线复核。
