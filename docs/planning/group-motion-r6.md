@@ -4,7 +4,7 @@
 
 派工基线与立项时上游 `main` 均为 `c3f02a69ef3b9b16e10d3a1e7b843be54a0f83cc`。四格 [基线 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47519843389) 通过。PR #10 最终 HEAD 为 `71f62f3fd265a0c5ed1a378d60746be6989338d5`，R5 通过 `12a0737cf53c4155edb07e8ecef46e847a408a32` 入库，该合并提交有独立的 [main CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47179367230)。
 
-策划签收文档线提交 **`c877f0c9a28c6e357d2426cdbffc4643d14ea1bd`** 的第 1–6 节为 R6 冻结契约，包括动作名 `preview-add-group-keyframe` 和 `preview.kind = group-keyframe-add`。该提交的 DRAFT 页首为起草记录，本节是针对该确切 SHA 的签收记录。普通候选沿用 `accept-preview` 和 `clear-preview`。 [R6 契约](../technical/group-motion-keyframe-authoring-r6.md)
+策划签收文档线提交 **`c877f0c9a28c6e357d2426cdbffc4643d14ea1bd`** 的第 1–6 节为 R6 冻结契约，包括动作名 `preview-add-group-keyframe` 和 `preview.kind = group-keyframe-add`。该提交的 DRAFT 页首为起草记录，本节是针对该确切 SHA 的签收记录。普通候选沿用 `accept-preview` 和 `clear-preview`。 [R6 契约](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/c877f0c9a28c6e357d2426cdbffc4643d14ea1bd/docs/technical/group-motion-keyframe-authoring-r6.md)
 
 R5 §7 已签收版本为 `4c68db05a8716be4086baee6d8ccb4811da8e661`。PR #15 文档头 `97aece0763ded8e34539364a7c7d73bc44698e2e` 随派工基线入库，保留 §8 的 DRAFT 状态并作为历史证据索引。 [R1 冻结契约与 R5 记录](../technical/group-motion-authoring-r1-frozen.md)
 
@@ -51,7 +51,7 @@ R6 在普通工程的已有 Group 数值轨道于 `1..1_000_000` 的空闲整数
 | 独立测试 | 初次 `677c923653baec2c4bde35aa11843d7001313709` · 溢出回归 `4b2cd1d9d5dbc19af7a03d17f384180b291c0888` · 静态路径回归 `8f21c0a0ff7a64160aa6220549db490c9d1505be` · 动态包装回归 `ecb491b764398e06ecd9ea6380ad60d88669a52a` |
 | 集成候选 | `c77b0968c4c3ec8d892e61fa06be8a322d9f6f99` · [四格 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47743123266) |
 | 独立审查 | `d1813bb699332b80c78050a947b5f1e8be4c0601` · PASS · [审查报告](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/d1813bb699332b80c78050a947b5f1e8be4c0601/docs/reviews/r6-005-group-keyframes-c77b096.md) |
-| main | 发布基线 `c3f02a69ef3b9b16e10d3a1e7b843be54a0f83cc` · [策划分支的发布复核](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/agent/planning-r6-group-keyframes/docs/planning/group-motion-r6.md) |
+| main | `5a99e344febd0994955f7457a1ad2a3a05590e9b` · [main 四格 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786) |
 
 ### 首个候选审查
 
@@ -97,3 +97,17 @@ Camera 组合溢出和 16 组正例，记录 112 对重开前后相同的 FINAL 
 已验证候选，随后汇入本文件的签收记录。相较已审候选，发布待验的树仅多了该策划
 文档的更新。以发布提交进行本地全量复验后直推上游，并在策划分支记录远端 SHA
 及其四格 main CI。
+
+## 6. 上游发布复核
+
+2026-12-07（Asia/Shanghai），本地 `main` 发布提交
+`5a99e344febd0994955f7457a1ad2a3a05590e9b` 通过 583 项 unittest、7 项 Armor、
+14 项 CLI/Golden 冒烟、Ruff、Pyright、JS 语法检查和真实 Edge 两套工程验收。
+Edge 记录 34 个动作、零浏览器错误。该提交相对已审候选的唯一文件差异为本台账。
+核对上游未前进后，经非强制推送更新 `main`，远端核验与本地提交一致。
+[发布提交](https://github.com/Gay-wushuang/Structured-Vector-Motion/commit/5a99e344febd0994955f7457a1ad2a3a05590e9b)
+
+`main` 的 push CI 四格全部通过。四份作业日志的实际 checkout 都为发布提交，
+每格通过 583 项 unittest 和 7 项 Armor。集成分支保留独立审查签收的
+`c77b0968c4c3ec8d892e61fa06be8a322d9f6f99`。
+[main CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786) · [Windows 3.11](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786/job/146541204054) · [Windows 3.12](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786/job/146541204280) · [Ubuntu 3.11](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786/job/146541204365) · [Ubuntu 3.12](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786/job/146541204253)
