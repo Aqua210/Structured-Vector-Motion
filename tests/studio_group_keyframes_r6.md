@@ -7,7 +7,7 @@ c3f02a69ef3b9b16e10d3a1e7b843be54a0f83cc. R5 §7 continues to apply.
 
 | Gate | Independent evidence |
 | --- | --- |
-| A1 | Real HTTP on Demo 001 and Spec 31 for all four channels. In-range and end insertion, equal-to-sample insertion, collision suffix, linear and ease-in-out, one Change and one child Revision. |
+| A1 | Real HTTP on Demo 001 and Spec 31 for all four channels. In-range and end insertion, equal-to-sample insertion, collision suffix, one Change and one child Revision. Fixed quarter- and three-quarter-interval samples distinguish linear from ease-in-out inside both new intervals and after appending a tail key. |
 | A2 | Seek after preview, reject overrides and accept the locked insertion. |
 | A3 | Invalid input, normal open/Schema 400, runtime Policy preview and accept 403, stale Revision and candidate 409. |
 | A4 | Replace, cancel, reopen, concurrent accept, Undo/Redo, injected navigation evaluation and render failures, and an accept projection failure that can be retried. |
