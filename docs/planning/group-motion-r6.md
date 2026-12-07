@@ -47,8 +47,23 @@ R6 在普通工程的已有 Group 数值轨道于 `1..1_000_000` 的空闲整数
 | 项目 | 完整 SHA 或状态 |
 | --- | --- |
 | 冻结契约 | `c877f0c9a28c6e357d2426cdbffc4643d14ea1bd` |
-| 实践 | `5eb490b332e0ab431975bcc80d6b9ed900881b85` · 四通道 Edge 预检和 59 项既有 Studio 回归通过 |
-| 独立测试 | `677c923653baec2c4bde35aa11843d7001313709` · 16 项 HTTP 和真实 Edge 用例 |
+| 实践 | 初次 `5eb490b332e0ab431975bcc80d6b9ed900881b85` · 修复 `d88f5c32e83792b08c0234c76d9e076ddd9506ba` |
+| 独立测试 | 初次 `677c923653baec2c4bde35aa11843d7001313709` · 两项阻断回归 `4b2cd1d9d5dbc19af7a03d17f384180b291c0888` |
 | 集成候选 | 见集成分支的核验记录 |
 | 独立审查 | 待候选 |
 | main | 待同一候选完成四格 CI、浏览器及独立审查 |
+
+### 首个候选审查
+
+`a010c3a852b8843374c24152b79b978577741a85` 的四格 CI、16 项 HTTP 回归和两套真实 Edge
+工程通过。独立审查复现有限 `translate.x` 追加在插入时刻可接受，却导致 tick 0
+和正常重开失败。候选据契约 §5 阻断。实践线负责修复启动取景与渲染边界，CI 线负责
+独立负向回归，策划线保留原候选并重新固定 SHA，完整复跑同候选四格、浏览器和审查。
+[首个候选四格运行](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47655985192)
+
+独立审查提交 `582daa214fa166dd2f4930d95d489ec0a67a6dd5` 保留两组精确反例。一组早于
+轨道原首键，失败于 tick 0 和正常 open；一组在两枚既有键之间插入，普通 open 成功，
+但 tick 25 在重开前后均不可渲染。修复为平移和旋转追加分别检查正常开档取景和
+受影响 Group 的组合变换范围，涵盖成员几何及 Camera，按成员依赖收窄构造检查。
+Scale 继续使用 R5 的全景范围证明。两道检查在预览发布和显式接受前执行。
+[首个候选审查](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/582daa214fa166dd2f4930d95d489ec0a67a6dd5/docs/reviews/r6-005-group-keyframes.md)
