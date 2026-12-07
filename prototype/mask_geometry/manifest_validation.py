@@ -11,10 +11,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import stat
 import sys
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypeGuard
@@ -24,9 +26,9 @@ import mask_geometry as mg
 SCHEMA = "svm-a011-real-photo-manifest-0.1"
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
-VISIBILITIES = {"full", "occluded", "cropped", "unknown"}
-EVIDENCE_TYPES = {"none", "manual", "external"}
-REDISTRIBUTIONS = {"allowed", "internal-only", "denied"}
+VISIBILITIES = ("full", "occluded", "cropped", "unknown")
+EVIDENCE_TYPES = ("none", "manual", "external")
+REDISTRIBUTIONS = ("allowed", "internal-only", "denied")
 EXTERNAL_PREFIX = "external://"
 INTERNAL_ONLY_INLINE_FIELDS = (
     "complete_polygon",
@@ -34,6 +36,60 @@ INTERNAL_ONLY_INLINE_FIELDS = (
     "layer",
     "completion_note",
 )
+
+
+# Deployment-owned approval of the complete canonical manifest after rights review.
+# This public checkout has no independently substantiated real-photo grant.
+REVIEWED_GRANTS: dict[str, str] = {}  # canonical manifest SHA -> reviewed grant file SHA
+FIELDS = {
+    "manifest": (
+        "schema source_kind test_fixture image authorization capture derived objects frames"
+    ),
+    "authorization": "license rights_holder evidence redistribution",
+    "capture": "camera lens scale",
+    "image": "storage path sha256 width height color_space bit_depth exif_orientation",
+    "derived": "gray8 gray8_sha256 threshold polarity binary_mask binary_mask_sha256",
+    "objects": (
+        "id visible_mask visible_mask_sha256 visibility complete_polygon holes layer "
+        "completion_evidence completion_note annotator completion_source completion_sha256"
+    ),
+    "frames": "frame_index tick",
+}
+
+
+def _check_fields(manifest: dict[str, Any], errors: list[dict[str, str]]) -> None:
+    def check(block: Any, kind: str, path: str) -> None:
+        if not isinstance(block, dict):
+            _error(errors, "INVALID_RECORD", path, "expected an object")
+            return
+        containers = {
+            "manifest": {"image", "authorization", "capture", "derived", "objects", "frames"},
+            "objects": {"complete_polygon", "holes"},
+        }.get(kind, set())
+        for key in (block.keys() & set(FIELDS[kind].split())) - containers:
+            if isinstance(block[key], (dict, list)):
+                code = {
+                    "visible_mask": "VISIBLE_MASK_INVALID",
+                    "completion_source": "COMPLETION_SOURCE_INVALID",
+                    "completion_note": "COMPLETION_NOTE_INVALID",
+                }.get(key, "INVALID_FIELD_TYPE")
+                _error(errors, code, f"{path}.{key}", "expected scalar metadata")
+        for key in block.keys() - set(FIELDS[kind].split()):
+            _error(errors, "UNKNOWN_FIELD", f"{path}.{key}", "unrecognized manifest field")
+
+    check(manifest, "manifest", "$")
+    if manifest.get("schema") != SCHEMA:
+        _error(errors, "INVALID_SCHEMA", "schema", "unrecognized manifest version")
+    for key in ("authorization", "capture", "image", "derived"):
+        if key in manifest:
+            check(manifest[key], key, key)
+    for key in ("objects", "frames"):
+        records = manifest.get(key, [])
+        if isinstance(records, list):
+            for index, record in enumerate(records):
+                check(record, key, f"{key}[{index}]")
+        else:
+            _error(errors, "INVALID_RECORD", key, "expected an array")
 
 
 @dataclass(frozen=True)
@@ -62,26 +118,66 @@ def validate_manifest(
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
     unverified: list[dict[str, str]] = []
+    _check_fields(manifest, errors)
+    if external_root is not None and not _valid_external_root(external_root, root):
+        _error(
+            errors, "EXTERNAL_ROOT_INVALID", "external_root", "expected a separate local directory"
+        )
+        external_root = None
+    approved_grant = None
+    if mode == "admission":
+        payload = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        approved_grant = REVIEWED_GRANTS.get(_content_sha(payload))
+        if approved_grant is None:
+            _error(
+                errors,
+                "AUTHORIZATION_NOT_REVIEWED",
+                "authorization",
+                "no independent approval for these source, rights and annotation records",
+            )
     _validate_source(manifest, mode, errors)
     _validate_authorization(manifest, errors)
     _validate_repository_policy(manifest, repo_visibility, errors, warnings)
-    image = _validate_image(manifest, root, external_root, mode, unverified, errors, warnings)
-    binary = _validate_derived(
-        manifest, root, external_root, image, mode, unverified, errors, warnings
-    )
-    _validate_objects(
-        manifest,
-        root,
-        external_root,
-        image,
-        binary,
-        mode,
-        repo_visibility,
-        unverified,
-        errors,
-        warnings,
-    )
-    _validate_frames(manifest, errors)
+    if mode == "admission" and not errors:
+        evidence = manifest["authorization"]["evidence"]
+        storage = "external" if evidence.startswith(EXTERNAL_PREFIX) else "repo"
+        base = external_root if storage == "external" else root
+        location = _resolve_path(evidence, root, external_root, storage)
+        content = (
+            _read_checked_bytes(
+                location.path, base, errors, "authorization.evidence", "GRANT_UNREADABLE"
+            )
+            if location.path is not None and base is not None
+            else None
+        )
+        if not content or _content_sha(content) != approved_grant:
+            _error(
+                errors,
+                "AUTHORIZATION_EVIDENCE_MISMATCH",
+                "authorization.evidence",
+                "reviewed grant snapshot unavailable or changed",
+            )
+    if mode == "admission" and errors:
+        # Report missing pins and mounts without opening any unapproved payloads.
+        _admission_declarations(manifest, external_root, errors, unverified)
+    elif not errors:
+        image = _validate_image(manifest, root, external_root, mode, unverified, errors, warnings)
+        binary = _validate_derived(
+            manifest, root, external_root, image, mode, unverified, errors, warnings
+        )
+        _validate_objects(
+            manifest,
+            root,
+            external_root,
+            image,
+            binary,
+            mode,
+            repo_visibility,
+            unverified,
+            errors,
+            warnings,
+        )
+        _validate_frames(manifest, errors)
     if errors:
         status = "BLOCKED"
     elif unverified:
@@ -102,11 +198,48 @@ def validate_manifest(
     }
 
 
+def _admission_declarations(
+    manifest: dict[str, Any],
+    external_root: Path | None,
+    errors: list[dict[str, str]],
+    unverified: list[dict[str, str]],
+) -> None:
+    for block, keys in (
+        ("image", ("path",)),
+        ("derived", ("gray8", "binary_mask")),
+        ("objects", ("visible_mask", "completion_source")),
+    ):
+        records = manifest.get(block)
+        rows = (
+            enumerate(records)
+            if block == "objects" and isinstance(records, list)
+            else [(None, records)]
+        )
+        for index, record in rows:
+            if not isinstance(record, dict):
+                continue
+            prefix = block if index is None else f"{block}[{index}]"
+            if (
+                block == "objects"
+                and "visible_mask" in record
+                and "visible_mask_sha256" not in record
+            ):
+                _error(
+                    errors, "VISIBLE_MASK_SHA_REQUIRED", f"{prefix}.visible_mask_sha256", "required"
+                )
+            for key in keys:
+                if external_root is None and str(record.get(key, "")).startswith(EXTERNAL_PREFIX):
+                    path = f"{prefix}.{key}"
+                    _mark_unverified(unverified, path, "external root is missing")
+                    _error(errors, "EXTERNAL_ROOT_REQUIRED", path, "external root is missing")
+
+
 def validate_repository_policy(
     manifest: dict[str, Any], repo_visibility: str = "public"
 ) -> dict[str, Any]:
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
+    _check_fields(manifest, errors)
     _validate_policy_authorization(manifest, errors)
     _validate_repository_policy(manifest, repo_visibility, errors, warnings)
     return {"ok": not errors, "errors": errors, "warnings": warnings}
@@ -117,7 +250,9 @@ def _validate_source(manifest: dict[str, Any], mode: str, errors: list[dict[str,
         _error(errors, "INVALID_MODE", "mode", f"unknown mode {mode}")
         return
     source_kind = manifest.get("source_kind")
-    test_fixture = bool(manifest.get("test_fixture"))
+    test_fixture = manifest.get("test_fixture", False)
+    if type(test_fixture) is not bool:
+        _error(errors, "INVALID_FIXTURE_FLAG", "test_fixture", "expected boolean")
     if source_kind == "naturalistic-synthetic":
         _error(
             errors, "SYNTHETIC_NOT_REAL", "source_kind", "synthetic data cannot be admitted as real"
@@ -212,17 +347,37 @@ def _validate_repository_policy(
     errors: list[dict[str, str]],
     warnings: list[dict[str, str]],
 ) -> None:
-    if repo_visibility not in {"public", "internal"}:
-        _error(errors, "REPO_VISIBILITY_INVALID", "repo_visibility", "must be public or internal")
+    if repo_visibility != "public":
+        _error(
+            errors,
+            "REPO_VISIBILITY_INVALID",
+            "repo_visibility",
+            "this checkout enforces public repository policy",
+        )
         return
     authorization = manifest.get("authorization")
     redistribution = (
         authorization.get("redistribution") if isinstance(authorization, dict) else None
     )
-    if repo_visibility != "public" or redistribution == "allowed":
+    if redistribution == "allowed":
         return
     repo_paths = _repository_paths(manifest)
     inline_paths = _inline_annotation_paths(manifest)
+    objects = manifest.get("objects")
+    if isinstance(objects, list):
+        for index, obj in enumerate(objects):
+            if (
+                isinstance(obj, dict)
+                and obj.get("completion_evidence") == "external"
+                and _non_empty(obj.get("completion_source"))
+                and not obj["completion_source"].startswith(EXTERNAL_PREFIX)
+            ):
+                _error(
+                    errors,
+                    "INTERNAL_ONLY_COMPLETION_SOURCE",
+                    f"objects[{index}].completion_source",
+                    "internal-only completion evidence requires external storage",
+                )
     if repo_paths:
         _error(
             errors,
@@ -261,7 +416,7 @@ def _validate_image(
         _error(errors, "IMAGE_MISSING", "image", "image block is required")
         return None
     storage = image.get("storage")
-    if storage not in {"repo", "external"}:
+    if storage not in ("repo", "external"):
         _error(errors, "IMAGE_STORAGE_INVALID", "image.storage", "must be repo/external")
     width, height = image.get("width"), image.get("height")
     if not _positive_int(width) or not _positive_int(height):
@@ -349,7 +504,7 @@ def _validate_derived(
     threshold = derived.get("threshold")
     if type(threshold) is not int or not 0 <= threshold <= 255:
         _error(errors, "THRESHOLD_INVALID", "derived.threshold", "integer in [0,255] required")
-    if derived.get("polarity") not in {"dark", "light"}:
+    if derived.get("polarity") not in ("dark", "light"):
         _error(errors, "POLARITY_INVALID", "derived.polarity", "dark/light required")
     for key in ("gray8", "gray8_sha256", "binary_mask", "binary_mask_sha256"):
         if not _non_empty(derived.get(key)):
@@ -536,6 +691,23 @@ def _validate_objects(
         holes = obj.get("holes", [])
         if not isinstance(holes, list):
             _error(errors, "HOLES_INVALID", f"{base}.holes", "holes must be a list")
+        for name, rings in (("complete_polygon", [polygon]), ("holes", holes)):
+            if not isinstance(rings, list):
+                continue
+            for ring in rings:
+                if not isinstance(ring, list) or not all(
+                    isinstance(point, list)
+                    and len(point) == 2
+                    and all(type(v) in (int, float) and math.isfinite(v) for v in point)
+                    for point in ring
+                ):
+                    _error(
+                        errors,
+                        "INVALID_COORDINATES",
+                        f"{base}.{name}",
+                        "expected numeric coordinate pairs",
+                    )
+                    break
         visibility = obj.get("visibility")
         if visibility not in VISIBILITIES:
             _error(
@@ -568,7 +740,7 @@ def _validate_objects(
                 f"{base}.completion_source",
                 "completion_source must be a string path",
             )
-        if evidence != "external" and "completion_source" in obj:
+        if evidence != "external" and ("completion_source" in obj or "completion_sha256" in obj):
             _error(
                 errors,
                 "COMPLETION_SOURCE_UNEXPECTED",
@@ -636,6 +808,13 @@ def _validate_objects(
         storage = image_block.get("storage", "repo") if isinstance(image_block, dict) else "repo"
         containment_base = external_root if storage == "external" else root
         if "visible_mask" not in obj:
+            if "visible_mask_sha256" in obj:
+                _error(
+                    errors,
+                    "VISIBLE_MASK_MISSING",
+                    f"{base}.visible_mask",
+                    "digest requires a mask source",
+                )
             continue
         if not _non_empty(obj.get("visible_mask")):
             _error(
@@ -698,29 +877,21 @@ def _validate_objects(
         )
         if visible_bytes is None:
             continue
-        if "visible_mask_sha256" in obj:
-            visible_sha = obj.get("visible_mask_sha256")
-            if not _sha(visible_sha):
-                _error(
-                    errors,
-                    "VISIBLE_SHA",
-                    f"{base}.visible_mask_sha256",
-                    "sha256:<64-hex> required when declared",
-                )
-            elif _content_sha(visible_bytes) != visible_sha:
-                _error(
-                    errors,
-                    "VISIBLE_SHA_MISMATCH",
-                    f"{base}.visible_mask_sha256",
-                    "visible mask bytes do not match",
-                )
-        elif mode == "admission":
+        visible_sha = obj.get("visible_mask_sha256")
+        if not _sha(visible_sha):
+            code = "VISIBLE_MASK_SHA_REQUIRED" if visible_sha is None else "VISIBLE_SHA"
+            _error(
+                errors, code, f"{base}.visible_mask_sha256", "a visible mask requires a SHA-256 pin"
+            )
+            continue
+        if _content_sha(visible_bytes) != visible_sha:
             _error(
                 errors,
-                "VISIBLE_MASK_SHA_REQUIRED",
+                "VISIBLE_SHA_MISMATCH",
                 f"{base}.visible_mask_sha256",
-                "admission requires a content hash for a visible mask",
+                "visible mask bytes do not match",
             )
+            continue
         visible = _decode_gray_bytes(visible_bytes)
         if visible is None:
             _error(
@@ -738,6 +909,7 @@ def _validate_objects(
             )
         if (
             binary is not None
+            and visible.shape == binary.shape
             and bool((visible > 0).any())
             and bool(((visible > 0) & (binary == 0)).any())
         ):
@@ -967,14 +1139,17 @@ def _resolve_path(
 
 def _resolve_inside(base: Path, relative: str, escape_code: str) -> _PathResolution:
     try:
-        base_resolved = base.resolve()
-        candidate = (base_resolved / relative).resolve()
+        base_resolved = base.absolute()
+        candidate = base_resolved / relative
+        if _linked_component(candidate):
+            return _PathResolution("invalid", code=escape_code, message="linked path component")
+        canonical = candidate.resolve()
     except (OSError, RuntimeError, ValueError) as error:
         return _PathResolution(
             "invalid", code="PATH_INVALID", message=f"path cannot be resolved: {error}"
         )
     try:
-        candidate.relative_to(base_resolved)
+        canonical.relative_to(base_resolved)
     except ValueError:
         return _PathResolution(
             "invalid",
@@ -987,6 +1162,15 @@ def _resolve_inside(base: Path, relative: str, escape_code: str) -> _PathResolut
 def _unsafe_relative_path(text: str) -> str | None:
     """Reject absolute, drive-relative, UNC, extended and parent paths."""
 
+    for part in text.replace("\\", "/").split("/"):
+        if (
+            part.partition(".")[0].rstrip(" ").upper() == "CLOCK$"
+            or not part
+            or part.endswith((" ", "."))
+            or any(c in '<>:"|?*' or ord(c) < 32 for c in part)
+            or PureWindowsPath(part).is_reserved()
+        ):
+            return "invalid or reserved Windows path component"
     if not text.strip():
         return "path is empty"
     normalized = text.replace("\\", "/")
@@ -1010,6 +1194,55 @@ def _unsafe_relative_path(text: str) -> str | None:
     return None
 
 
+def _linked_component(path: Path) -> bool:
+    for component in (*reversed(path.parents), path):
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        if (
+            stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            return True
+    return False
+
+
+def _valid_external_root(path: Path, root: Path) -> bool:
+    try:
+        if (
+            not path.is_absolute()
+            or path == Path(path.anchor)
+            or path.drive.startswith("\\")
+            or ".." in path.parts
+            or _linked_component(path)
+            or any((parent / ".git").exists() for parent in (path, *path.parents))
+            or not path.is_dir()
+        ):
+            return False
+        mounted = path.resolve(strict=True)
+        return all(
+            not mounted.is_relative_to(repo) and not repo.is_relative_to(mounted)
+            for repo in (root.resolve(), Path(__file__).resolve().parents[2])
+        )
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _windows_handle_matches(fd: int, expected: Path) -> bool:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    final_name = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+    final_name.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    final_name.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = final_name(msvcrt.get_osfhandle(fd), buffer, len(buffer), 0)
+    prefix = "\\\\?\\"
+    return bool(0 < length < len(buffer) and buffer.value == prefix + str(expected))
+
+
 def _read_bytes(path: Path) -> bytes | None:
     """Read one immutable snapshot from a file handle.
 
@@ -1019,27 +1252,42 @@ def _read_bytes(path: Path) -> bytes | None:
     """
 
     try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
-    except OSError:
+        with ExitStack() as stack:
+            if _linked_component(path):
+                return None
+            if os.name == "nt":
+                descriptor = os.open(path, os.O_RDONLY | os.O_BINARY)
+                stack.callback(os.close, descriptor)
+                if not _windows_handle_matches(descriptor, path):
+                    return None
+            else:
+                flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                parent = os.open(path.anchor, flags)
+                stack.callback(os.close, parent)
+                for part in path.parts[1:-1]:
+                    parent = os.open(part, flags, dir_fd=parent)
+                    stack.callback(os.close, parent)
+                descriptor = os.open(
+                    path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
+                )
+                stack.callback(os.close, descriptor)
+            opened = os.fstat(descriptor)
+            if not stat.S_ISREG(opened.st_mode):
+                return None
+            with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                content = handle.read()
+            current = path.lstat()
+            if (
+                not os.path.samestat(opened, current)
+                or _linked_component(path)
+                or len(content) != opened.st_size
+                or current.st_size != opened.st_size
+                or current.st_mtime_ns != opened.st_mtime_ns
+            ):
+                return None
+            return content
+    except (OSError, ValueError):
         return None
-    try:
-        opened = os.fstat(descriptor)
-        if not stat.S_ISREG(opened.st_mode):
-            return None
-        with os.fdopen(descriptor, "rb", closefd=False) as handle:
-            content = handle.read()
-        current = os.stat(path)
-    except OSError:
-        return None
-    finally:
-        os.close(descriptor)
-    if (opened.st_dev, opened.st_ino, opened.st_size) != (
-        current.st_dev,
-        current.st_ino,
-        current.st_size,
-    ):
-        return None
-    return content
 
 
 def _read_checked_bytes(
@@ -1056,7 +1304,13 @@ def _read_checked_bytes(
     returned bytes are the only bytes later hashed or decoded.
     """
 
-    content = _read_bytes(path)
+    try:
+        before = path.lstat()
+        content = _read_bytes(path)
+        if not os.path.samestat(before, path.lstat()):
+            content = None
+    except OSError:
+        content = None
     if content is None:
         _error(errors, unreadable_code, field, "bytes could not be read")
         return None
@@ -1074,8 +1328,7 @@ def _read_checked_bytes(
 def _path_within(path: Path, base: Path) -> bool:
     try:
         base_resolved = base.resolve()
-        candidate = path.resolve()
-        candidate.relative_to(base_resolved)
+        path.resolve().relative_to(base_resolved)
     except (OSError, RuntimeError, ValueError):
         return False
     return True
@@ -1083,6 +1336,8 @@ def _path_within(path: Path, base: Path) -> bool:
 
 def _decode_gray_bytes(content: bytes) -> Any | None:
     cv2, np = mg._opencv()
+    if not content:
+        return None
     buffer = np.frombuffer(content, dtype=np.uint8)
     return cv2.imdecode(buffer, cv2.IMREAD_GRAYSCALE)
 
@@ -1124,6 +1379,13 @@ def _warning(warnings: list[dict[str, str]], code: str, path: str, message: str)
     warnings.append({"code": code, "path": path, "message": message})
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError("duplicate manifest field")
+    return record
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate an A-012 real-photo manifest")
     parser.add_argument("manifest")
@@ -1132,7 +1394,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-visibility", choices=("public", "internal"), default="public")
     parser.add_argument("--external-root", default=None)
     arguments = parser.parse_args(argv)
-    manifest = json.loads(Path(arguments.manifest).read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(
+            Path(arguments.manifest).read_text(encoding="utf-8"), object_pairs_hook=_unique_fields
+        )
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest must be an object")
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"status": "BLOCKED", "ok": False, "errors": [str(exc)]}))
+        return 1
     result = validate_manifest(
         manifest,
         root=Path(arguments.root),

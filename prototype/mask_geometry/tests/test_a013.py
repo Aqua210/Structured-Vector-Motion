@@ -299,19 +299,20 @@ def _codes(report: dict[str, Any]) -> list[str]:
     return [issue["code"] for issue in report["errors"]]
 
 
-def _make_directory_link(link: Path, target: Path) -> None:
+def _make_directory_link(link: Path, target: Path, *, junction: bool = False) -> None:
     """Create a directory symlink, or a Windows junction when unprivileged.
 
     Both are reparse points that ``Path.resolve()`` follows, so the containment
     check is exercised the same way.
     """
 
-    try:
-        os.symlink(target, link, target_is_directory=True)
-        return
-    except (OSError, NotImplementedError) as error:
-        if os.name != "nt":
-            raise unittest.SkipTest(f"directory symlinks are unavailable: {error}") from error
+    if not junction:
+        try:
+            os.symlink(target, link, target_is_directory=True)
+            return
+        except (OSError, NotImplementedError) as error:
+            if os.name != "nt":
+                raise unittest.SkipTest(f"directory symlinks are unavailable: {error}") from error
     script = (
         "New-Item -ItemType Junction -Path '"
         + str(link).replace("'", "''")
@@ -418,6 +419,7 @@ def _manifest(
     obj: dict[str, Any] = {
         "id": "obj-1",
         "visible_mask": visible_path,
+        "visible_mask_sha256": binary_sha,  # fixture writes identical binary and visible PNGs
         "visibility": "full",
         "completion_evidence": "none",
     }

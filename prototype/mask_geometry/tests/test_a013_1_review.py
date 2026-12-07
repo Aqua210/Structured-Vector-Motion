@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ class A0131ReviewFollowupTests(unittest.TestCase):
     def test_admission_external_visible_mask_without_sha_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             repo, external, manifest = base._write_external_fixture(Path(temporary))
+            manifest["objects"][0].pop("visible_mask_sha256")
             report = validation.validate_manifest(
                 manifest,
                 root=repo,
@@ -179,31 +181,31 @@ class A0131ReviewFollowupTests(unittest.TestCase):
 
 
 class A0131Review003ClosureTests(unittest.TestCase):
-    def test_admission_with_mounted_files_is_verified(self) -> None:
+    def test_mounted_fixture_verified_only_as_fixture(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             repo, external, manifest = base._write_external_fixture(Path(temporary))
-            _make_admission(manifest, external, "external")
+            _pin_fixture_mask(manifest, external, "external")
             report = validation.validate_manifest(
                 manifest,
                 root=repo,
-                mode="admission",
+                mode="fixture",
                 repo_visibility="public",
                 external_root=external,
             )
             self.assertTrue(report["ok"], report["errors"])
             self.assertEqual(report["status"], "VERIFIED")
             self.assertTrue(report["verified"])
-            self.assertTrue(report["admission_ready"])
+            self.assertFalse(report["admission_ready"])
 
-    def test_admission_with_missing_external_file_is_blocked(self) -> None:
+    def test_mounted_fixture_missing_external_file_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             repo, external, manifest = base._write_external_fixture(Path(temporary))
-            _make_admission(manifest, external, "external")
+            _pin_fixture_mask(manifest, external, "external")
             (external / "gray8.png").unlink()
             report = validation.validate_manifest(
                 manifest,
                 root=repo,
-                mode="admission",
+                mode="fixture",
                 repo_visibility="public",
                 external_root=external,
             )
@@ -211,18 +213,18 @@ class A0131Review003ClosureTests(unittest.TestCase):
             self.assertFalse(report["admission_ready"])
             self.assertIn("EXTERNAL_FILE_MISSING", base._codes(report))
 
-    def test_admission_cli_blocks_without_root_and_accepts_mounted_files(self) -> None:
+    def test_cli_blocks_unapproved_admission_even_with_mount(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             base_root = Path(temporary)
             repo, external, manifest = base._write_external_fixture(base_root)
-            _make_admission(manifest, external, "external")
+            _pin_fixture_mask(manifest, external, "external")
             manifest_path = base_root / "admission.json"
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
             self.assertEqual(_run_cli(manifest_path, repo, mode="admission"), 1)
             self.assertEqual(
                 _run_cli(manifest_path, repo, mode="admission", external_root=external),
-                0,
+                1,
             )
             (external / "binary.png").unlink()
             self.assertEqual(
@@ -235,7 +237,7 @@ class A0131Review003ClosureTests(unittest.TestCase):
             root = Path(temporary) / "root"
             root.mkdir()
             manifest = base._write_repo_fixture(root)
-            _make_admission(manifest, root, "repo")
+            _pin_fixture_mask(manifest, root, "repo")
             manifest["objects"][0].pop("visible_mask_sha256")
             report = validation.validate_manifest(
                 manifest, root=root, mode="admission", repo_visibility="public"
@@ -243,28 +245,28 @@ class A0131Review003ClosureTests(unittest.TestCase):
             self.assertEqual(report["status"], "BLOCKED")
             self.assertIn("VISIBLE_MASK_SHA_REQUIRED", base._codes(report))
 
-    def test_admission_repo_visible_mask_with_sha_is_verified(self) -> None:
+    def test_repo_fixture_with_sha_is_verified(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "root"
             root.mkdir()
             manifest = base._write_repo_fixture(root)
-            _make_admission(manifest, root, "repo")
+            _pin_fixture_mask(manifest, root, "repo")
             report = validation.validate_manifest(
-                manifest, root=root, mode="admission", repo_visibility="public"
+                manifest, root=root, mode="fixture", repo_visibility="public"
             )
             self.assertTrue(report["ok"], report["errors"])
             self.assertEqual(report["status"], "VERIFIED")
-            self.assertTrue(report["admission_ready"])
+            self.assertFalse(report["admission_ready"])
 
-    def test_admission_repo_visible_mask_sha_mismatch_is_blocked(self) -> None:
+    def test_repo_fixture_sha_mismatch_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "root"
             root.mkdir()
             manifest = base._write_repo_fixture(root)
-            _make_admission(manifest, root, "repo")
+            _pin_fixture_mask(manifest, root, "repo")
             manifest["objects"][0]["visible_mask_sha256"] = "sha256:" + "0" * 64
             report = validation.validate_manifest(
-                manifest, root=root, mode="admission", repo_visibility="public"
+                manifest, root=root, mode="fixture", repo_visibility="public"
             )
             self.assertEqual(report["status"], "BLOCKED")
             self.assertIn("VISIBLE_SHA_MISMATCH", base._codes(report))
@@ -437,9 +439,159 @@ class A0131Review003ClosureTests(unittest.TestCase):
             self.assertEqual(report["status"], "VERIFIED")
 
 
-def _make_admission(manifest: dict[str, object], file_root: Path, storage: str) -> None:
-    manifest["test_fixture"] = False
-    manifest["source_kind"] = "real-photo"
+class R09TrustBoundaryTests(unittest.TestCase):
+    def test_unbound_or_tampered_digests_are_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = base._write_repo_fixture(root)
+            obj = manifest["objects"][0]
+            obj["visible_mask_sha256"] = "sha256:" + "f" * 64
+            obj["completion_sha256"] = manifest["image"]["sha256"]
+            result = validation.validate_manifest(manifest, root=root, mode="fixture")
+            self.assertIn("VISIBLE_SHA_MISMATCH", base._codes(result))
+            self.assertIn("COMPLETION_SOURCE_UNEXPECTED", base._codes(result))
+            del obj["visible_mask"]
+            result = validation.validate_manifest(manifest, root=root, mode="fixture")
+            self.assertIn("VISIBLE_MASK_MISSING", base._codes(result))
+
+    def test_denied_data_never_opens_a_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = base._write_repo_fixture(root)
+            manifest["authorization"]["redistribution"] = "denied"
+            with mock.patch.object(validation, "_read_bytes") as read:
+                result = validation.validate_manifest(manifest, root=root, mode="fixture")
+                self.assertIn("REDISTRIBUTION_DENIED", base._codes(result))
+                read.assert_not_called()
+
+    def test_changed_visible_bytes_reject_before_visible_decode(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = base._write_repo_fixture(root)
+            base._write_gray_png(root / "visible.png")
+            with mock.patch.object(
+                validation, "_decode_gray_bytes", wraps=validation._decode_gray_bytes
+            ) as decode:
+                report = validation.validate_manifest(manifest, root=root, mode="fixture")
+            self.assertIn("VISIBLE_SHA_MISMATCH", base._codes(report))
+            self.assertEqual(decode.call_count, 3)
+
+    def test_declared_ads_and_reserved_components_are_refused(self) -> None:
+        for path in (
+            "folder/name.png:other",
+            "NUL.txt",
+            "sub/CONOUT$",
+            "LPT1.png",
+            "CON .txt",
+            "sub/file.",
+        ):
+            with self.subTest(path=path):
+                self.assertIsNotNone(validation._unsafe_relative_path(path))
+
+    def test_replacement_with_identical_bytes_invalidates_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "mask"
+            path.write_bytes(b"synthetic")
+            other = root / "replacement"
+            other.write_bytes(b"synthetic")
+            read = validation._read_bytes
+
+            def read_then_replace(target):
+                snapshot = read(target)
+                other.replace(target)
+                return snapshot
+
+            errors = []
+            with mock.patch.object(validation, "_read_bytes", side_effect=read_then_replace):
+                self.assertIsNone(
+                    validation._read_checked_bytes(path, root, errors, "mask", "UNREADABLE")
+                )
+            self.assertEqual(errors[0]["code"], "UNREADABLE")
+
+    def test_external_mount_must_be_separate_and_unlinked(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo, external, manifest = base._write_external_fixture(Path(temporary))
+            alias = Path(temporary) / "alias"
+            base._make_directory_link(alias, external)
+            for mount in [alias, repo, repo.parent, Path("relative"), Path(repo.anchor)]:
+                with (
+                    self.subTest(mount=mount),
+                    mock.patch.object(validation, "_read_bytes") as read,
+                ):
+                    result = validation.validate_manifest(
+                        manifest, root=repo, external_root=mount, mode="fixture"
+                    )
+                    self.assertIn("EXTERNAL_ROOT_INVALID", base._codes(result))
+                    read.assert_not_called()
+
+    def test_unknown_fields_are_closed_at_both_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            m = base._write_repo_fixture(root)
+            for record in (
+                m,
+                m["authorization"],
+                m["image"],
+                m["objects"][0],
+                m["derived"],
+                m["frames"][0],
+            ):
+                record["unexpected"] = "unused"
+                self.assertIn(
+                    "UNKNOWN_FIELD", base._codes(validation.validate_repository_policy(m))
+                )
+                self.assertIn(
+                    "UNKNOWN_FIELD",
+                    base._codes(validation.validate_manifest(m, root=root, mode="fixture")),
+                )
+                del record["unexpected"]
+
+    def test_manifest_and_flag_cannot_relax_public_checkout_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            m = base._write_repo_fixture(root)
+            m["authorization"]["redistribution"] = "internal-only"
+            self.assertIn(
+                "REPO_VISIBILITY_INVALID",
+                base._codes(validation.validate_repository_policy(m, "internal")),
+            )
+            m["repo_visibility"] = "internal"
+            self.assertIn("UNKNOWN_FIELD", base._codes(validation.validate_repository_policy(m)))
+
+    def test_unreviewed_grant_and_completion_cannot_authorize_io(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            m = base._write_repo_fixture(root)
+            m["objects"][0].update(
+                completion_evidence="external",
+                completion_source="image.png",
+                completion_sha256=m["image"]["sha256"],
+            )
+            with mock.patch.object(validation, "_read_bytes") as read:
+                report = validation.validate_manifest(m, root=root)
+                read.assert_not_called()
+            self.assertIn("AUTHORIZATION_NOT_REVIEWED", base._codes(report))
+            self.assertFalse(report["admission_ready"])
+
+    def test_independently_authorized_real_photo(self) -> None:
+        manifest_path = os.environ.get("SVM_R09_REVIEWED_MANIFEST")
+        if not manifest_path:
+            self.skipTest(
+                "BLOCKED: independently reviewed real-photo grant and source not supplied"
+            )
+        path = Path(manifest_path)
+        manifest = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=validation._unique_fields
+        )
+        mount = os.environ.get("SVM_R09_EXTERNAL_ROOT")
+        result = validation.validate_manifest(
+            manifest, root=path.parent, external_root=Path(mount) if mount else None
+        )
+        self.assertTrue(result["admission_ready"], result["errors"])
+
+
+def _pin_fixture_mask(manifest: dict[str, object], file_root: Path, storage: str) -> None:
     obj = manifest["objects"][0]  # type: ignore[index]
     visible = obj["visible_mask"]
     if storage == "external":

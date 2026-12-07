@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -157,6 +158,30 @@ class A0131FailClosedTests(unittest.TestCase):
             )
             self.assertEqual(report["status"], "BLOCKED")
             self.assertIn("PATH_ESCAPE", base._codes(report))
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction")
+    def test_junction_is_rejected_even_when_target_is_inside(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "data"
+            target.mkdir()
+            base._make_directory_link(root / "alias", target, junction=True)
+            checked = validation._resolve_path("alias/image.png", root, None, "repo")
+            self.assertEqual(checked.code, "PATH_ESCAPE")
+            self.assertIsNone(checked.path)
+
+    def test_symlink_is_never_a_valid_declared_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "data"
+            target.mkdir()
+            try:
+                (root / "alias").symlink_to(target, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"host cannot create directory symlink: {exc.errno}")
+            self.assertEqual(
+                validation._resolve_path("alias/image.png", root, None, "repo").code, "PATH_ESCAPE"
+            )
 
     def test_internal_only_repo_completion_source_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
