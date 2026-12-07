@@ -21,7 +21,7 @@ from svm.change_authority import resolve_transaction_intents
 from svm.motion import MotionEvaluator
 from svm.policies import PolicyEnforcementError
 from svm.proposals import ProposalAcceptor
-from svm.studio import ACTOR, create_server
+from svm.studio import ACTOR, _shape, create_server
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO = ROOT / "demo/001-group-motion/scene.svm.json"
@@ -676,6 +676,93 @@ class StudioGroupAuthoringTest(unittest.TestCase):
         commit.assert_not_called()
         self.assertEqual(no_op, pending)
         self.assertEqual(self.studio_snapshot(), snapshot)
+
+    def test_group_translation_rejects_reopen_and_neighbor_overflow(self) -> None:
+        for interior in (False, True):
+            with self.subTest(interior=interior):
+                document = load_document(SPEC_EXAMPLE)
+                document["groups"][0]["transform"].update(origin=[2, 0], scale=6e307)
+                tracks = {
+                    track["target"]["property"]: track for track in document["animation"]["content"]
+                }
+                translation, rotation = tracks["translate.x"], tracks["rotation_degrees"]
+                indices = (0, 2) if interior else (2,)
+                translation["keyframes"] = [
+                    dict(translation["keyframes"][index], value=0) for index in indices
+                ]
+                keys = ((0, 0), (24, 0), (25, 180)) if interior else ((0, 180), (24, 0), (48, 0))
+                for frame, (tick, value) in zip(rotation["keyframes"], keys, strict=True):
+                    frame.update(tick=tick, value=value)
+                document["animation"]["content"] = [translation, rotation]
+                self.action("open", document=document)
+                pending = self.action(
+                    CREATE, group_id=document["groups"][0]["id"], property="translate.y", tick=24
+                )
+                unsafe = self.studio.session.prepare_group_keyframe(
+                    translation["id"], 24, 1e308, ACTOR
+                )
+                self.studio._render(unsafe.scene(24), self.studio.box)
+                bad_tick = 25 if interior else 0
+                if interior:
+                    self.studio._render(unsafe.scene(0), self.studio.box)
+                with self.assertRaises(ValueError):
+                    self.studio._render(unsafe.scene(bad_tick), self.studio.box)
+                snapshot = self.studio_snapshot()
+                if not interior:
+                    self.action("open", document=unsafe.document, status=400)
+                self.action(
+                    "preview-add-group-keyframe",
+                    track=translation["id"],
+                    tick=24,
+                    value=1e308,
+                    status=400,
+                )
+                self.assertEqual(self.studio_snapshot(), snapshot)
+                self.assertEqual(self.state(24)["preview"], pending["preview"])
+
+                self.studio.session.set_studio_preview(unsafe)
+                snapshot = self.studio_snapshot()
+                self.action("accept-preview", preview=unsafe.preview_id, tick=24, status=400)
+                self.assertEqual(self.studio_snapshot(), snapshot)
+
+    def test_group_keyframe_range_excludes_unrelated_animated_construction(self) -> None:
+        document = load_document(SPEC_EXAMPLE)
+        _shape(
+            "unrelated",
+            "Unrelated",
+            "CreateRectangle",
+            {"x": 1, "y": 1, "width": 2, "height": 2},
+            "#112233",
+        ).apply(document)
+        construction = document["construction"]
+        construction["operations"].append(
+            {
+                "id": "op:unrelated-transform",
+                "type": "Transform",
+                "inputs": {"geometry": "op:unrelated.geometry"},
+                "parameters": {"matrix": [1, 0, 0, 1, 0, 0]},
+            }
+        )
+        construction["output_bindings"][-1]["slot"] = "op:unrelated-transform.geometry"
+        document["animation"]["content"].append(
+            {
+                "id": "track:unrelated-x",
+                "target": {"operation": "op:unrelated", "parameter": "x"},
+                "value_type": "number",
+                "keyframes": [
+                    {"id": "keyframe:unrelated-start", "tick": 0, "value": 1},
+                    {"id": "keyframe:unrelated-end", "tick": 48, "value": 3},
+                ],
+            }
+        )
+        self.action("open", document=document)
+        pending = self.action(
+            "preview-add-group-keyframe", track="track:group-rotation", tick=12, value=7
+        )["preview"]
+        accepted = self.action("accept-preview", preview=pending["id"], tick=18)
+        self.assertEqual(accepted["document"]["construction"], construction)
+        reopened = self.action("open", document=accepted["document"])
+        self.assertEqual(reopened["document"], accepted["document"])
 
 
 if __name__ == "__main__":
