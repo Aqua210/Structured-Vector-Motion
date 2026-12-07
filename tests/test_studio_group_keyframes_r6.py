@@ -565,6 +565,46 @@ class StudioGroupKeyframesR6Test(unittest.TestCase):
                     ElementTree.fromstring(current["svg"]).get("data-svm-quality"), Quality.FINAL
                 )
 
+    def test_a7_static_cubic_path_group_can_insert_translate_and_rotate(self) -> None:
+        for track, value in (("track:group-translate-x", 22), ("track:group-rotation", 9)):
+            with self.subTest(track=track):
+                document = r5.load_document(r5.SPEC_EXAMPLE)
+                golden = r5.load_document(r5.ROOT / "examples/008-golden-d.svm.json")
+                cubic = next(
+                    operation
+                    for operation in golden["construction"]["operations"]
+                    if operation["type"] == "CreatePath"
+                )
+                block = document["construction"]["operations"][0]
+                block.update(type="CreatePath", parameters=cubic["parameters"])
+                initial = self.action("open", document=document)
+                self.assertIn("<path ", initial["svg"])
+                base = self.state(12)
+                result = self.action(ADD, track=track, tick=12, value=value)
+                preview = result["preview"]
+                self.assertEqual({**result, "preview": None}, base)
+                self.assertEqual(set(self.studio.store.revisions), {initial["revision"]})
+                self.assertEqual(preview["keyframe_tick"], 12)
+                self.assertNotEqual(preview["svg"], base["svg"])
+
+                accepted = self.action(ACCEPT, preview=preview["id"], tick=12)
+                self.assertEqual(accepted["svg"], preview["svg"])
+                expected = deepcopy(document)
+                keys = track_by_id(expected, track)["keyframes"]
+                keys.insert(1, {"id": preview["keyframe"], "tick": 12, "value": value})
+                self.assertEqual(accepted["document"], expected)
+                fixed = {tick: self.state(tick) for tick in (0, 6, 12, 18, 48, 60)}
+                saved = json.loads(json.dumps(accepted["document"]))
+                self.assertEqual(self.action("open", document=saved)["document"], expected)
+                for tick, sample in fixed.items():
+                    reopened = self.state(tick)
+                    self.assertEqual(reopened["viewBox"], sample["viewBox"])
+                    self.assertEqual(reopened["svg"], sample["svg"])
+                    self.assertEqual(
+                        ElementTree.fromstring(reopened["svg"]).get("data-svm-quality"),
+                        Quality.FINAL,
+                    )
+
     def test_a7_first_key_and_anchored_preview_interoperate_with_r6(self) -> None:
         document, group = r5.signal_scale_document()
         base = self.action("open", document=document)
