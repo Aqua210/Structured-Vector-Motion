@@ -238,6 +238,51 @@ class StudioGroupKeyframesR6Test(unittest.TestCase):
                     self.assertEqual(result["svg"], preview["svg"])
                     self.assertEqual(self.studio.store.get_document(base["revision"]), document)
 
+    def test_a1_fixed_samples_preserve_linear_and_ease_in_out_after_insertion(self) -> None:
+        track_id = "track:group-translate-x"
+        # Quarter- and three-quarter-interval samples distinguish smoothstep
+        # from linear. At the midpoint both curves would give the same result.
+        expected = {
+            "linear": (4, 12, 28, 52, 80, 144, 176),
+            "ease-in-out": (2.5, 13.5, 23.5, 56.5, 74, 138, 182),
+        }
+        for interpolation, values in expected.items():
+            with self.subTest(interpolation=interpolation):
+                document = r5.load_document(r5.SPEC_EXAMPLE)
+                document["animation"]["semantics_version"] = "svm-motion@0.4"
+                track = track_by_id(document, track_id)
+                track["interpolation"] = interpolation
+                for frame, value in zip(track["keyframes"], (0, 64, 128), strict=True):
+                    frame["value"] = value
+                self.action("open", document=document)
+
+                inside = self.pending(track_id, tick=12, value=16)
+                self.action(ACCEPT, preview=inside["id"], tick=18)
+                # Sample before appending so the first insertion's effect is
+                # observable independently of the held value at the tail.
+                self.assertEqual(self.state(54)["motionValues"][track_id], 128)
+
+                tail = self.pending(track_id, tick=72, value=192)
+                accepted = self.action(ACCEPT, preview=tail["id"], tick=66)
+                accepted_track = track_by_id(accepted["document"], track_id)
+                self.assertEqual(accepted_track["interpolation"], interpolation)
+                self.assertEqual(
+                    accepted_track["keyframes"],
+                    [
+                        track["keyframes"][0],
+                        {"id": inside["keyframe"], "tick": 12, "value": 16},
+                        *track["keyframes"][1:],
+                        {"id": tail["keyframe"], "tick": 72, "value": 192},
+                    ],
+                )
+                self.assertEqual(accepted["tick"], 66)
+                self.assertEqual(accepted["motionValues"][track_id], values[-1])
+                samples = dict(zip((3, 9, 15, 21, 30, 54, 66), values, strict=True))
+                samples.update({0: 0, 12: 16, 24: 64, 48: 128, 72: 192, 84: 192})
+                for tick, value in samples.items():
+                    with self.subTest(tick=tick):
+                        self.assertEqual(self.state(tick)["motionValues"][track_id], value)
+
     def test_a1_identity_collision_uses_first_free_suffix_and_is_replayable(self) -> None:
         document = r5.load_document(r5.DEMO)
         track = "track:demo-1-translate-x"
