@@ -15,15 +15,12 @@ _PRIMITIVE_AXES = {
     "rectangle": (("x", "width"), ("y", "height")),
 }
 _PRIMITIVE_OPERATIONS = {"CreateEllipse": "ellipse", "CreateRectangle": "rectangle"}
-
-
-class _UnprovenRange(ValueError):
-    pass
+_ChannelValues = dict[tuple[str, str, str], list[float]]
 
 
 def _finite(value: float) -> float:
     if not math.isfinite(value):
-        raise _UnprovenRange
+        raise ValueError(_RANGE_ERROR)
     return value
 
 
@@ -50,6 +47,65 @@ def _svg_number_bound(value: float) -> float:
 def _extent_with_matrix(extent: float, row_sum: float, offset: float) -> float:
     # Include affine coefficients as well as transformed geometry coordinates.
     return _sum(_product(row_sum, max(1.0, extent)), offset)
+
+
+def _track_values(track: dict[str, Any]) -> list[float]:
+    # Core holds the endpoints and interpolates between them without overshoot.
+    return [_finite(float(frame["value"])) for frame in track["keyframes"]]
+
+
+def _channel_magnitude(
+    channels: _ChannelValues, kind: str, identity: str, prop: str, base: float
+) -> float:
+    return max(abs(value) for value in channels.get((kind, identity, prop), [float(base)]))
+
+
+def _group_affine_bound(
+    identity: str, transform: dict[str, Any], channels: _ChannelValues
+) -> tuple[float, float]:
+    scale = _channel_magnitude(channels, "group", identity, "scale", transform["scale"])
+    ox, oy = map(abs, map(float, transform["origin"]))
+    tx, ty = (
+        _channel_magnitude(channels, "group", identity, f"translate.{axis}", base)
+        for axis, base in zip(("x", "y"), transform["translate"], strict=True)
+    )
+    # Bound both rows of t + origin - A*origin, where |a,b,c,d| <= scale.
+    offset = _sum(max(_sum(tx, ox), _sum(ty, oy)), _product(scale, ox), _product(scale, oy))
+    return _svg_number_bound(_svg_number_bound(scale)), _svg_number_bound(_svg_number_bound(offset))
+
+
+def _camera_affine_bound(camera: dict[str, Any], channels: _ChannelValues) -> tuple[float, float]:
+    scale = _channel_magnitude(channels, "camera", "presentation", "scale", camera["scale"])
+    x, y = (
+        _channel_magnitude(channels, "camera", "presentation", f"position.{axis}", base)
+        for axis, base in zip(("x", "y"), camera["position"], strict=True)
+    )
+    # The outer transform is A*p - A*position.
+    offset = _sum(_product(scale, x), _product(scale, y))
+    return _svg_number_bound(_svg_number_bound(scale)), _svg_number_bound(_svg_number_bound(offset))
+
+
+def check_group_affine_envelope(document: dict[str, Any], group_id: str) -> None:
+    """Bound the edited Group matrix and its composition with the outer Camera."""
+    try:
+        channels: _ChannelValues = {}
+        for track in document["animation"]["content"]:
+            target = track["target"]
+            if target.get("group") == group_id:
+                channels[("group", group_id, target["property"])] = _track_values(track)
+            elif "camera" in target:
+                channels[("camera", target["camera"], target["property"])] = _track_values(track)
+        group = next(group for group in document["groups"] if group["id"] == group_id)
+        coefficient, offset = _group_affine_bound(group_id, group["transform"], channels)
+        camera = document["presentation"].get("camera")
+        if camera is not None:
+            camera_coefficient, camera_offset = _camera_affine_bound(camera, channels)
+            matrix_term = _product(camera_coefficient, coefficient)
+            offset_term = _product(camera_coefficient, offset)
+            _sum(matrix_term, matrix_term)
+            _sum(offset_term, offset_term, camera_offset)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError("无法证明对象组关键帧的组合变换在全部时间均有限") from exc
 
 
 def _geometry_extent(geometry: dict[str, Any], stroke: float) -> float:
@@ -84,149 +140,91 @@ def _geometry_extent(geometry: dict[str, Any], stroke: float) -> float:
             _geometry_extent(geometry["content"], stroke), _geometry_extent(geometry["clip"], 0)
         )
     # In particular, a path's fit bounds alone do not bound its SVG operands.
-    raise _UnprovenRange(f"几何类型 {kind}")
+    raise ValueError(f"{_RANGE_ERROR}（几何类型 {kind}）")
 
 
 def check_scale_envelope(
-    document: dict[str, Any],
-    scene_at: Callable[[int], EvaluatedScene],
-    *,
-    group_id: str | None = None,
+    document: dict[str, Any], scene_at: Callable[[int], EvaluatedScene]
 ) -> EvaluatedScene:
-    """Bound every tick for the whole scene or for one edited Group and its Camera."""
+    """Bound every tick; use the opening scene only to obtain static source geometry."""
     try:
-        return _check_scale_envelope(document, scene_at, group_id)
-    except (OverflowError, _UnprovenRange) as exc:
-        message = (
-            _RANGE_ERROR
-            if group_id is None
-            else "无法证明对象组关键帧在全部时间和重开取景时均可渲染"
-        )
-        reason = str(exc) if isinstance(exc, _UnprovenRange) else ""
-        raise ValueError(f"{message}（{reason}）" if reason else message) from exc
-
-
-def _member_operations(
-    members: set[str], bindings: dict[str, str], operations: dict[str, dict[str, Any]]
-) -> set[str]:
-    """Find construction inputs that can alter the edited Group's rendered geometry."""
-    pending = [bindings[member] for member in members]
-    dependencies: set[str] = set()
-    while pending:
-        identity = pending.pop()
-        if identity not in dependencies:
-            dependencies.add(identity)
-            pending.extend(
-                Evaluator._split_slot(slot)[0] for slot in operations[identity]["inputs"].values()
-            )
-    return dependencies
+        return _check_scale_envelope(document, scene_at)
+    except OverflowError as exc:
+        raise ValueError(_RANGE_ERROR) from exc
 
 
 def _check_scale_envelope(
-    document: dict[str, Any], scene_at: Callable[[int], EvaluatedScene], group_id: str | None
+    document: dict[str, Any], scene_at: Callable[[int], EvaluatedScene]
 ) -> EvaluatedScene:
-    group_records = document.get("groups", [])
-    operations = {op["id"]: op for op in document["construction"]["operations"]}
-    bindings = {
-        binding["entity"]: Evaluator._split_slot(binding["slot"])[0]
-        for binding in document["construction"]["output_bindings"]
-        if binding["property"] == "geometry"
-    }
-    members = None
-    if group_id is not None:
-        group_records = [group for group in group_records if group["id"] == group_id]
-        (group,) = group_records
-        members = set(group["members"]).intersection(document["presentation"]["render_stack"])
-        used = _member_operations(members, bindings, operations)
-        operations = {identity: op for identity, op in operations.items() if identity in used}
-
-    channels: dict[tuple[str, str, str], list[float]] = {}
+    channels: _ChannelValues = {}
     animated_operations: set[str] = set()
     for track in document["animation"]["content"]:
         target = track["target"]
         if "entity" in target:
             continue
         if "operation" in target:
-            if target["operation"] not in operations:
-                continue
             key = ("operation", target["operation"], target["parameter"])
             animated_operations.add(target["operation"])
         elif "group" in target:
-            if group_id is not None and target["group"] != group_id:
-                continue
             key = ("group", target["group"], target["property"])
         else:
             key = ("camera", target["camera"], target["property"])
-        # Core holds the first/last value outside the span. Linear and
-        # smoothstep sampling stay between the recorded numeric endpoints.
-        channels[key] = [_finite(float(frame["value"])) for frame in track["keyframes"]]
+        channels[key] = _track_values(track)
 
-    def magnitude(kind: str, identity: str, prop: str, base: float) -> float:
-        return max(abs(value) for value in channels.get((kind, identity, prop), [float(base)]))
-
+    operations = document["construction"]["operations"]
     if any(
         Evaluator._split_slot(slot)[0] in animated_operations
-        for op in operations.values()
+        for op in operations
         for slot in op["inputs"].values()
     ):
-        raise _UnprovenRange("构造动画带有下游操作")
+        raise ValueError(f"{_RANGE_ERROR}（构造动画带有下游操作）")
     animated_geometry: dict[str, float] = {}
-    for identity, op in operations.items():
+    for op in operations:
+        identity = op["id"]
         if identity not in animated_operations:
             continue
         kind = _PRIMITIVE_OPERATIONS.get(op["type"])
         if kind is None:
-            raise _UnprovenRange(f"构造动画类型 {op['type']}")
+            raise ValueError(f"{_RANGE_ERROR}（构造动画类型 {op['type']}）")
         params = op["parameters"]
         for _, size in _PRIMITIVE_AXES[kind]:
             if min(channels.get(("operation", identity, size), [params[size]])) <= 0:
-                raise _UnprovenRange("构造动画包含非正尺寸")
+                raise ValueError(f"{_RANGE_ERROR}（构造动画包含非正尺寸）")
         animated_geometry[identity] = max(
             _sum(
-                _svg_number_bound(magnitude("operation", identity, position, params[position])),
-                _svg_number_bound(magnitude("operation", identity, size, params[size])),
+                _svg_number_bound(
+                    _channel_magnitude(channels, "operation", identity, position, params[position])
+                ),
+                _svg_number_bound(
+                    _channel_magnitude(channels, "operation", identity, size, params[size])
+                ),
             )
             for position, size in _PRIMITIVE_AXES[kind]
         )
 
     groups: dict[str, tuple[float, float]] = {}
-    for group in group_records:
+    for group in document.get("groups", []):
         transform = group.get("transform")
         if transform is None:
             continue
-        identity = group["id"]
-        scale = magnitude("group", identity, "scale", transform["scale"])
-        ox, oy = map(abs, map(float, transform["origin"]))
-        tx, ty = (
-            magnitude("group", identity, f"translate.{axis}", base)
-            for axis, base in zip(("x", "y"), transform["translate"], strict=True)
-        )
-        # Bound both rows of t + origin - A*origin, where |a,b,c,d| <= scale.
-        offset = _sum(max(_sum(tx, ox), _sum(ty, oy)), _product(scale, ox), _product(scale, oy))
-        row = _product(2.0, _svg_number_bound(_svg_number_bound(scale)))
-        bound = row, _svg_number_bound(_svg_number_bound(offset))
+        coefficient, offset = _group_affine_bound(group["id"], transform, channels)
+        bound = _product(2.0, coefficient), offset
         for member in group["members"]:
             groups[member] = bound
 
     camera = document["presentation"].get("camera")
     camera_matrix = None
     if camera is not None:
-        scale = magnitude("camera", "presentation", "scale", camera["scale"])
-        x, y = (
-            magnitude("camera", "presentation", f"position.{axis}", base)
-            for axis, base in zip(("x", "y"), camera["position"], strict=True)
-        )
-        # The outer transform is A*p - A*position.
-        offset = _sum(_product(scale, x), _product(scale, y))
-        camera_matrix = (
-            _product(2.0, _svg_number_bound(_svg_number_bound(scale))),
-            _svg_number_bound(_svg_number_bound(offset)),
-        )
+        coefficient, offset = _camera_affine_bound(camera, channels)
+        camera_matrix = _product(2.0, coefficient), offset
 
     scene = scene_at(0)
+    bindings = {
+        binding["entity"]: Evaluator._split_slot(binding["slot"])[0]
+        for binding in document["construction"]["output_bindings"]
+        if binding["property"] == "geometry"
+    }
     for entity in scene.entities:
-        if members is not None and entity.entity_id not in members:
-            continue
         geometry = entity.geometry
         group_matrix = groups.get(entity.entity_id)
         stroke = _svg_number_bound(entity.style.stroke_width if entity.style else 0.01)
