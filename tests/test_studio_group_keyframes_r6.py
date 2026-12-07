@@ -20,7 +20,7 @@ from svm import AddKeyframeChange, Quality
 from svm.motion import MotionEvaluator
 from svm.phase1_demo import load_config, run_demo
 from svm.proposals import ProposalAcceptor
-from svm.studio import Studio, create_server
+from svm.studio import ACTOR, Studio, create_server
 
 ADD = "preview-add-group-keyframe"
 ACCEPT = "accept-preview"
@@ -55,6 +55,35 @@ def scale_counterexample() -> tuple[dict[str, Any], str]:
             "keyframes": [
                 {"id": "keyframe:r6-scale-start", "tick": 0, "value": 1},
                 {"id": "keyframe:r6-scale-end", "tick": 60, "value": 1},
+            ],
+        }
+    )
+    return document, track
+
+
+def translation_reopen_counterexample(*, interior: bool) -> tuple[dict[str, Any], str]:
+    """The insertion renders at tick 24 but its neighbors can overflow."""
+    document, group_id = r5.signal_scale_document()
+    group = next(group for group in document["groups"] if group["id"] == group_id)
+    group["transform"]["scale"] = 1e307
+    rotation = track_by_id(document, "track:fixture-signal-rotation")
+    # A new first key is held before tick 24. In the interior variant the
+    # interpolated translation is still large when rotation changes at 25.
+    rotation_values = ((0, 0), (24, 0), (25, 180)) if interior else ((0, 180), (24, 0))
+    rotation["keyframes"] = [
+        {"id": f"keyframe:r6-reopen-rotate-{tick}", "tick": tick, "value": value}
+        for tick, value in rotation_values
+    ]
+    track = "track:r6-reopen-translate-x"
+    document["animation"]["content"].append(
+        {
+            "id": track,
+            "target": {"group": group_id, "property": "translate.x"},
+            "value_type": "number",
+            "interpolation": "linear",
+            "keyframes": [
+                {"id": f"keyframe:r6-reopen-x-{tick}", "tick": tick, "value": 0}
+                for tick in ((0, 60) if interior else (60,))
             ],
         }
     )
@@ -460,6 +489,55 @@ class StudioGroupKeyframesR6Test(unittest.TestCase):
         self.action(ACCEPT, preview=unsafe_preview["id"], tick=24, status=400)
         self.assert_unchanged(snapshot)
         self.action(CLEAR, preview=unsafe_preview["id"], tick=24)
+
+    def test_a5_translation_on_scaled_group_must_also_reopen(self) -> None:
+        self.check_translation_boundary(interior=False, bad_tick=0)
+
+    def test_a5_translation_on_scaled_group_must_render_between_keys(self) -> None:
+        self.check_translation_boundary(interior=True, bad_tick=25)
+
+    def check_translation_boundary(self, *, interior: bool, bad_tick: int) -> None:
+        document, track = translation_reopen_counterexample(interior=interior)
+        value = 1.6e308
+        edited = deepcopy(document)
+        track_by_id(edited, track)["keyframes"].insert(
+            int(interior), {"id": "keyframe:r6-reopen-x-24", "tick": 24, "value": value}
+        )
+
+        self.action("open", document=document)
+        evaluator = MotionEvaluator(edited)
+        self.assertIn("<svg", Studio._render(evaluator.evaluate(24).scene, self.studio.box))
+        with self.assertRaises((ValueError, OverflowError)):
+            Studio._render(evaluator.evaluate(bad_tick).scene, self.studio.box)
+
+        with self.subTest(boundary="preview and normal open"):
+            # An existing anchored candidate must survive both rejections.
+            kept = self.action(
+                "preview-keyframe", tick=18, track="track:demo-1-translate-x", value=0.25
+            )["preview"]
+            snapshot = self.snapshot(24)
+            if not interior:
+                self.action("open", document=edited, status=400)
+                self.assert_unchanged(snapshot)
+            self.action(ADD, track=track, tick=24, value=value, status=400)
+            self.assert_unchanged(snapshot)
+            self.assertEqual(self.state(24)["preview"]["id"], kept["id"])
+
+        with self.subTest(boundary="accept"):
+            self.action("open", document=document)
+            # Stage the actual Proposal at the session seam. This omits the
+            # HTTP preview gate so a broken accept check cannot hide behind it.
+            session = self.studio.session
+            prepared = session.prepare_group_keyframe(track, 24, value, ACTOR)
+            session.set_studio_preview(prepared)
+            snapshot = self.snapshot(24)
+            self.action(ACCEPT, preview=prepared.preview_id, tick=24, status=400)
+            self.assert_unchanged(snapshot)
+            cleared = self.action(CLEAR, preview=prepared.preview_id, tick=24)
+            reopened = self.action("open", document=cleared["document"])
+            self.assertEqual(reopened["document"], document)
+            self.assertEqual(reopened["revision"], snapshot[0]["revision"])
+            self.assertIn('data-svm-quality="FINAL"', self.state(bad_tick)["svg"])
 
     def test_a6_normal_scale_final_samples_and_same_viewbox_reopen(self) -> None:
         document, track = scale_counterexample()
