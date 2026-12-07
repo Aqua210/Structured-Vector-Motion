@@ -73,6 +73,12 @@ Scale 继续使用 R5 的全景范围证明。两道检查在预览发布和显�
 `385abe7f4a3f0096c4de8394f13c0be953182094` 的两组溢出反例都会拒绝新增键并
 保留原状态，18 项独立 HTTP 测试与 Demo 001、Spec 31 两套 Edge 回放通过。独立复审
 发现一个兼容性阻断：安全的已有 Group 数值轨道若绑定普通静态 SVG 路径，新的范围
-证明会拒绝位移插键。实践负责补齐对静态路径的范围证明，CI 正向覆盖组内路径的接受、
-正式渲染和普通重开，独立复审再对确切候选验收。R5 全景 scale 证明沿用原边界。
-[第二个候选四格运行](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47741734365)
+证明会拒绝位移插键。目标组内合法的矩形 Operation 动画后接 Transform 或 Clip
+也出现同类拒绝。两种情况都超出了非 scale 通道的冻结目标约束。
+[第二个候选审查](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/dff0a5894b0a95610b6a96f30d0a2bdc12f2a689/docs/reviews/r6-005-group-keyframes-385abe7.md) · [第二个候选四格运行](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47741734365)
+
+修复边界按实际渲染路径划定。非 scale 通道在预览及接受前证明候选 Group 仿射系数
+与 Camera 组合在全时域有限，并按普通 open 规则精确取样、取景和渲染起始帧。
+Studio 固定取景播放时按嵌套矩阵渲染。源几何和它的构造动画仍使用已有执行路径。
+CI 对照静态路径、动态 Transform、动态 Clip 三类正例及原两组溢出负例。
+直接编辑 scale 继续使用 R5 的全景范围证明。
