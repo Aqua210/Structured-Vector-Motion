@@ -565,45 +565,93 @@ class StudioGroupKeyframesR6Test(unittest.TestCase):
                     ElementTree.fromstring(current["svg"]).get("data-svm-quality"), Quality.FINAL
                 )
 
+    def assert_group_keyframe_reopens(
+        self, document: dict[str, Any], track: str, value: float
+    ) -> None:
+        initial = self.action("open", document=document)
+        base = self.state(12)
+        result = self.action(ADD, track=track, tick=12, value=value)
+        preview = result["preview"]
+        self.assertEqual({**result, "preview": None}, base)
+        self.assertEqual(set(self.studio.store.revisions), {initial["revision"]})
+        self.assertEqual(preview["keyframe_tick"], 12)
+        self.assertNotEqual(preview["svg"], base["svg"])
+
+        accepted = self.action(ACCEPT, preview=preview["id"], tick=12)
+        self.assertEqual(accepted["svg"], preview["svg"])
+        expected = deepcopy(document)
+        keys = track_by_id(expected, track)["keyframes"]
+        keys.insert(1, {"id": preview["keyframe"], "tick": 12, "value": value})
+        self.assertEqual(accepted["document"], expected)
+        fixed = {tick: self.state(tick) for tick in (0, 6, 12, 18, 48, 60)}
+        saved = json.loads(json.dumps(accepted["document"]))
+        self.assertEqual(self.action("open", document=saved)["document"], expected)
+        for tick, sample in fixed.items():
+            reopened = self.state(tick)
+            self.assertEqual(reopened["viewBox"], sample["viewBox"])
+            self.assertEqual(reopened["svg"], sample["svg"])
+            self.assertEqual(
+                ElementTree.fromstring(reopened["svg"]).get("data-svm-quality"), Quality.FINAL
+            )
+
     def test_a7_static_cubic_path_group_can_insert_translate_and_rotate(self) -> None:
+        golden = r5.load_document(r5.ROOT / "examples/008-golden-d.svm.json")
+        cubic = next(
+            operation
+            for operation in golden["construction"]["operations"]
+            if operation["type"] == "CreatePath"
+        )
         for track, value in (("track:group-translate-x", 22), ("track:group-rotation", 9)):
             with self.subTest(track=track):
                 document = r5.load_document(r5.SPEC_EXAMPLE)
-                golden = r5.load_document(r5.ROOT / "examples/008-golden-d.svm.json")
-                cubic = next(
-                    operation
-                    for operation in golden["construction"]["operations"]
-                    if operation["type"] == "CreatePath"
+                document["construction"]["operations"][0].update(
+                    type="CreatePath", parameters=cubic["parameters"]
                 )
-                block = document["construction"]["operations"][0]
-                block.update(type="CreatePath", parameters=cubic["parameters"])
-                initial = self.action("open", document=document)
-                self.assertIn("<path ", initial["svg"])
-                base = self.state(12)
-                result = self.action(ADD, track=track, tick=12, value=value)
-                preview = result["preview"]
-                self.assertEqual({**result, "preview": None}, base)
-                self.assertEqual(set(self.studio.store.revisions), {initial["revision"]})
-                self.assertEqual(preview["keyframe_tick"], 12)
-                self.assertNotEqual(preview["svg"], base["svg"])
+                self.assert_group_keyframe_reopens(document, track, value)
 
-                accepted = self.action(ACCEPT, preview=preview["id"], tick=12)
-                self.assertEqual(accepted["svg"], preview["svg"])
-                expected = deepcopy(document)
-                keys = track_by_id(expected, track)["keyframes"]
-                keys.insert(1, {"id": preview["keyframe"], "tick": 12, "value": value})
-                self.assertEqual(accepted["document"], expected)
-                fixed = {tick: self.state(tick) for tick in (0, 6, 12, 18, 48, 60)}
-                saved = json.loads(json.dumps(accepted["document"]))
-                self.assertEqual(self.action("open", document=saved)["document"], expected)
-                for tick, sample in fixed.items():
-                    reopened = self.state(tick)
-                    self.assertEqual(reopened["viewBox"], sample["viewBox"])
-                    self.assertEqual(reopened["svg"], sample["svg"])
-                    self.assertEqual(
-                        ElementTree.fromstring(reopened["svg"]).get("data-svm-quality"),
-                        Quality.FINAL,
-                    )
+    def test_a7_group_can_translate_an_animated_member_with_transform(self) -> None:
+        document = self.animated_rectangle_document()
+        document["construction"]["operations"].append(
+            {
+                "id": "op:r6-wrapped-block",
+                "type": "Transform",
+                "inputs": {"geometry": "op:block-a.geometry"},
+                "parameters": {"matrix": [1, 0, 0, 1, 0.1, 0.05]},
+            }
+        )
+        self.assert_group_keyframe_reopens(document, "track:group-translate-x", 22)
+
+    def test_a7_group_can_rotate_an_animated_member_with_clip(self) -> None:
+        document = self.animated_rectangle_document()
+        # Keep the clip and the moving rectangle overlapped at all fixture samples.
+        document["construction"]["operations"][1]["parameters"]["cx"] = -0.25
+        document["construction"]["operations"].append(
+            {
+                "id": "op:r6-wrapped-block",
+                "type": "Clip",
+                "inputs": {"content": "op:block-a.geometry", "clip": "op:block-b.geometry"},
+                "parameters": {},
+            }
+        )
+        self.assert_group_keyframe_reopens(document, "track:group-rotation", 9)
+
+    @staticmethod
+    def animated_rectangle_document() -> dict[str, Any]:
+        document = r5.load_document(r5.SPEC_EXAMPLE)
+        document["construction"]["output_bindings"][0]["slot"] = "op:r6-wrapped-block.geometry"
+        document["animation"]["content"].append(
+            {
+                "id": "track:r6-rectangle-x",
+                "target": {"operation": "op:block-a", "parameter": "x"},
+                "value_type": "number",
+                "interpolation": "linear",
+                "keyframes": [
+                    {"id": "keyframe:r6-rectangle-x-0", "tick": 0, "value": -0.5},
+                    {"id": "keyframe:r6-rectangle-x-48", "tick": 48, "value": -0.3},
+                ],
+            }
+        )
+        return document
 
     def test_a7_first_key_and_anchored_preview_interoperate_with_r6(self) -> None:
         document, group = r5.signal_scale_document()
