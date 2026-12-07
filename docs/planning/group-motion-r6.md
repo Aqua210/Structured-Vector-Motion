@@ -47,8 +47,8 @@ R6 在普通工程的已有 Group 数值轨道于 `1..1_000_000` 的空闲整数
 | 项目 | 完整 SHA 或状态 |
 | --- | --- |
 | 冻结契约 | `c877f0c9a28c6e357d2426cdbffc4643d14ea1bd` |
-| 实践 | 初次 `5eb490b332e0ab431975bcc80d6b9ed900881b85` · 修复 `d88f5c32e83792b08c0234c76d9e076ddd9506ba` |
-| 独立测试 | 初次 `677c923653baec2c4bde35aa11843d7001313709` · 两项阻断回归 `4b2cd1d9d5dbc19af7a03d17f384180b291c0888` |
+| 实践 | 初次 `5eb490b332e0ab431975bcc80d6b9ed900881b85` · 溢出修复 `d88f5c32e83792b08c0234c76d9e076ddd9506ba` · 最终组合变换边界 `725ea38577b58192299453a15c88e8d9367a59b5` |
+| 独立测试 | 初次 `677c923653baec2c4bde35aa11843d7001313709` · 溢出回归 `4b2cd1d9d5dbc19af7a03d17f384180b291c0888` · 静态路径回归 `8f21c0a0ff7a64160aa6220549db490c9d1505be` · 动态包装回归 `ecb491b764398e06ecd9ea6380ad60d88669a52a` |
 | 集成候选 | 见集成分支的核验记录 |
 | 独立审查 | 待候选 |
 | main | 待同一候选完成四格 CI、浏览器及独立审查 |
@@ -70,12 +70,12 @@ Scale 继续使用 R5 的全景范围证明。两道检查在预览发布和显�
 
 ### 第二个候选审查
 
-`385abe7f4a3f0096c4de8394f13c0be953182094` 的两组溢出反例都会拒绝新增键并
+`385abe7f4a3f0096c4de8394f13c0be953182094` 的四格 CI 通过。两组溢出反例都会拒绝新增键并
 保留原状态，18 项独立 HTTP 测试与 Demo 001、Spec 31 两套 Edge 回放通过。独立复审
 发现一个兼容性阻断：安全的已有 Group 数值轨道若绑定普通静态 SVG 路径，新的范围
 证明会拒绝位移插键。目标组内合法的矩形 Operation 动画后接 Transform 或 Clip
 也出现同类拒绝。两种情况都超出了非 scale 通道的冻结目标约束。
-[第二个候选审查](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/dff0a5894b0a95610b6a96f30d0a2bdc12f2a689/docs/reviews/r6-005-group-keyframes-385abe7.md) · [第二个候选四格运行](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47741734365)
+[第二个候选审查](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/cdaa18cb36d3adac04afcaf0ffe9d68049f73131/docs/reviews/r6-005-group-keyframes-385abe7.md) · [第二个候选四格运行](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47741734365)
 
 修复边界按实际渲染路径划定。非 scale 通道在预览及接受前证明候选 Group 仿射系数
 与 Camera 组合在全时域有限，并按普通 open 规则精确取样、取景和渲染起始帧。
