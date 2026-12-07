@@ -111,3 +111,12 @@ Edge 记录 34 个动作、零浏览器错误。该提交相对已审候选的�
 每格通过 583 项 unittest 和 7 项 Armor。集成分支保留独立审查签收的
 `c77b0968c4c3ec8d892e61fa06be8a322d9f6f99`。
 [main CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786) · [Windows 3.11](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786/job/146541204054) · [Windows 3.12](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786/job/146541204280) · [Ubuntu 3.11](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786/job/146541204365) · [Ubuntu 3.12](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786/job/146541204253)
+
+## 7. 插值补测
+
+独立测试提交 `25d097891f938671cf0fb0a46e351bee6161dc8d` 用四分之一和四分之三
+区间的固定采样区分 `linear` 与 `ease-in-out`，同时覆盖区间插键、尾部追加、既有
+关键帧 ID、末端保持及播放头移动后仍按预览 tick 插入。该测试分支的四格 CI 各
+通过 584 项 unittest 和 7 项 Armor。发布复核纳入此测试与说明，生产代码沿用
+经独立签收的 R6 发布版本。
+[测试提交](https://github.com/Gay-wushuang/Structured-Vector-Motion/commit/25d097891f938671cf0fb0a46e351bee6161dc8d) · [四格 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47804322951)
