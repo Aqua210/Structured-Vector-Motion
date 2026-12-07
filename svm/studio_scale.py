@@ -1,4 +1,4 @@
-"""Conservative numeric bounds for Studio Group scale authoring."""
+"""Conservative numeric bounds for Studio Group transforms."""
 
 from __future__ import annotations
 
@@ -17,9 +17,13 @@ _PRIMITIVE_AXES = {
 _PRIMITIVE_OPERATIONS = {"CreateEllipse": "ellipse", "CreateRectangle": "rectangle"}
 
 
+class _UnprovenRange(ValueError):
+    pass
+
+
 def _finite(value: float) -> float:
     if not math.isfinite(value):
-        raise ValueError(_RANGE_ERROR)
+        raise _UnprovenRange
     return value
 
 
@@ -80,22 +84,62 @@ def _geometry_extent(geometry: dict[str, Any], stroke: float) -> float:
             _geometry_extent(geometry["content"], stroke), _geometry_extent(geometry["clip"], 0)
         )
     # In particular, a path's fit bounds alone do not bound its SVG operands.
-    raise ValueError(f"{_RANGE_ERROR}（几何类型 {kind}）")
+    raise _UnprovenRange(f"几何类型 {kind}")
 
 
 def check_scale_envelope(
-    document: dict[str, Any], scene_at: Callable[[int], EvaluatedScene]
+    document: dict[str, Any],
+    scene_at: Callable[[int], EvaluatedScene],
+    *,
+    group_id: str | None = None,
 ) -> EvaluatedScene:
-    """Bound every tick; use the opening scene only to obtain static source geometry."""
+    """Bound every tick for the whole scene or for one edited Group and its Camera."""
     try:
-        return _check_scale_envelope(document, scene_at)
-    except OverflowError as exc:
-        raise ValueError(_RANGE_ERROR) from exc
+        return _check_scale_envelope(document, scene_at, group_id)
+    except (OverflowError, _UnprovenRange) as exc:
+        message = (
+            _RANGE_ERROR
+            if group_id is None
+            else "无法证明对象组关键帧在全部时间和重开取景时均可渲染"
+        )
+        reason = str(exc) if isinstance(exc, _UnprovenRange) else ""
+        raise ValueError(f"{message}（{reason}）" if reason else message) from exc
+
+
+def _member_operations(
+    members: set[str], bindings: dict[str, str], operations: dict[str, dict[str, Any]]
+) -> set[str]:
+    """Find construction inputs that can alter the edited Group's rendered geometry."""
+    pending = [bindings[member] for member in members]
+    dependencies: set[str] = set()
+    while pending:
+        identity = pending.pop()
+        if identity not in dependencies:
+            dependencies.add(identity)
+            pending.extend(
+                Evaluator._split_slot(slot)[0] for slot in operations[identity]["inputs"].values()
+            )
+    return dependencies
 
 
 def _check_scale_envelope(
-    document: dict[str, Any], scene_at: Callable[[int], EvaluatedScene]
+    document: dict[str, Any], scene_at: Callable[[int], EvaluatedScene], group_id: str | None
 ) -> EvaluatedScene:
+    group_records = document.get("groups", [])
+    operations = {op["id"]: op for op in document["construction"]["operations"]}
+    bindings = {
+        binding["entity"]: Evaluator._split_slot(binding["slot"])[0]
+        for binding in document["construction"]["output_bindings"]
+        if binding["property"] == "geometry"
+    }
+    members = None
+    if group_id is not None:
+        group_records = [group for group in group_records if group["id"] == group_id]
+        (group,) = group_records
+        members = set(group["members"]).intersection(document["presentation"]["render_stack"])
+        used = _member_operations(members, bindings, operations)
+        operations = {identity: op for identity, op in operations.items() if identity in used}
+
     channels: dict[tuple[str, str, str], list[float]] = {}
     animated_operations: set[str] = set()
     for track in document["animation"]["content"]:
@@ -103,9 +147,13 @@ def _check_scale_envelope(
         if "entity" in target:
             continue
         if "operation" in target:
+            if target["operation"] not in operations:
+                continue
             key = ("operation", target["operation"], target["parameter"])
             animated_operations.add(target["operation"])
         elif "group" in target:
+            if group_id is not None and target["group"] != group_id:
+                continue
             key = ("group", target["group"], target["property"])
         else:
             key = ("camera", target["camera"], target["property"])
@@ -116,25 +164,23 @@ def _check_scale_envelope(
     def magnitude(kind: str, identity: str, prop: str, base: float) -> float:
         return max(abs(value) for value in channels.get((kind, identity, prop), [float(base)]))
 
-    operations = document["construction"]["operations"]
     if any(
         Evaluator._split_slot(slot)[0] in animated_operations
-        for op in operations
+        for op in operations.values()
         for slot in op["inputs"].values()
     ):
-        raise ValueError(f"{_RANGE_ERROR}（构造动画带有下游操作）")
+        raise _UnprovenRange("构造动画带有下游操作")
     animated_geometry: dict[str, float] = {}
-    for op in operations:
-        identity = op["id"]
+    for identity, op in operations.items():
         if identity not in animated_operations:
             continue
         kind = _PRIMITIVE_OPERATIONS.get(op["type"])
         if kind is None:
-            raise ValueError(f"{_RANGE_ERROR}（构造动画类型 {op['type']}）")
+            raise _UnprovenRange(f"构造动画类型 {op['type']}")
         params = op["parameters"]
         for _, size in _PRIMITIVE_AXES[kind]:
             if min(channels.get(("operation", identity, size), [params[size]])) <= 0:
-                raise ValueError(f"{_RANGE_ERROR}（构造动画包含非正尺寸）")
+                raise _UnprovenRange("构造动画包含非正尺寸")
         animated_geometry[identity] = max(
             _sum(
                 _svg_number_bound(magnitude("operation", identity, position, params[position])),
@@ -144,7 +190,7 @@ def _check_scale_envelope(
         )
 
     groups: dict[str, tuple[float, float]] = {}
-    for group in document.get("groups", []):
+    for group in group_records:
         transform = group.get("transform")
         if transform is None:
             continue
@@ -178,12 +224,9 @@ def _check_scale_envelope(
         )
 
     scene = scene_at(0)
-    bindings = {
-        binding["entity"]: Evaluator._split_slot(binding["slot"])[0]
-        for binding in document["construction"]["output_bindings"]
-        if binding["property"] == "geometry"
-    }
     for entity in scene.entities:
+        if members is not None and entity.entity_id not in members:
+            continue
         geometry = entity.geometry
         group_matrix = groups.get(entity.entity_id)
         stroke = _svg_number_bound(entity.style.stroke_width if entity.style else 0.01)
