@@ -49,7 +49,7 @@ from .revisions import (
 )
 from .scene import EvaluatedScene, build_evaluated_scene
 from .studio_reference import DOCUMENT_ID, FRAME_PREFIX, StudioReference
-from .studio_scale import check_scale_envelope
+from .studio_scale import check_group_affine_envelope, check_scale_envelope
 
 ASSETS = REPOSITORY_ROOT / "editor" / "studio"
 MAX_BODY = 2 * 1024 * 1024
@@ -406,7 +406,7 @@ class Studio:
             return  # The full R5 check also validates the ordinary opening render.
         opening_scene = prepared.scene(0)
         self._render(opening_scene, _opening_box(document, opening_scene, prepared.scene))
-        check_scale_envelope(document, prepared.scene, group_id=target["group"])
+        check_group_affine_envelope(document, target["group"])
 
     def _accept_edit(
         self, prepared: StudioPreparedEdit, tick: int, *, fit: bool = False
