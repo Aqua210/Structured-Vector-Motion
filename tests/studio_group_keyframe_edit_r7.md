@@ -61,3 +61,35 @@ for this independent rendering probe.
 
 R7 protocol assertions and the final browser/Actions evidence require a
 ratified contract and an integrated implementation checkout.
+
+## Signed R7 acceptance
+
+Frozen contract cfa146d1392680a00abbda4a1df2188f50beb2bb, sections 1–6.
+Use a clean checkout of the implementation or integrated candidate.
+
+| Gate | Evidence |
+| --- | --- |
+| E1 and E2 | Unified ordinary/anchored HTTP route, tick 0, original key/tick and one Change, deferred confirmation, Undo/Redo and both easing records |
+| E3 | Request and target validation, real Policy 403 from ordinary open, stale Revision and candidate 409 |
+| E4 | Replacement across modes, explicit cancel, concurrent confirmation, lost tokens after navigation/reopen, retry after render/evaluation faults |
+| E5 | Scale, Group and Camera counterexamples and acceptance revalidation, supported static path and moving Transform/Clip members |
+| E6 | Accepted-only download, cancellation and accepted round-trip in real Edge with fixed viewBox and FINAL SVG comparison |
+| E7 | Existing deterministic anchor token, unkeyed legacy cancellation, direct legacy editing, independent segment and Phase 1 controls |
+
+    python -m unittest discover -s tests -p test_studio_group_keyframe_edit_r7.py -v
+
+For baseline red or preliminary implementation verification, run that command
+from the target checkout with the independent test branch's absolute tests
+directory as the discovery start. Record the two SHAs separately. The final
+matrix and browser use the clean integrated candidate checkout.
+
+For the browser, use Node.js, installed Edge and Playwright Core 1.58.2.
+Point SVM_R7_PLAYWRIGHT at the driver package if installed outside the repository.
+From the exact candidate, set SVM_R7_EXPECT_SHA to require its full clean SHA.
+
+    node tests/studio_group_keyframe_edit_r7_edge.cjs
+
+Optional SVM_R7_PYTHON and SVM_R7_REPO select the interpreter and checkout.
+SVM_R7_ARTIFACTS selects the output directory. The default is build/r7-edge.
+Reports contain real UI responses, Revision IDs, fixed samples and hashes.
+Keep screenshots and downloaded file copies alongside report.json.
