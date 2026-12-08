@@ -345,8 +345,10 @@ function renderMotionInspector(panel, owned) {
   const groupTargets = state.groupTrackTargets?.[group?.id];
   for (const track of owned) {
     const key = track.keyframes.find((item) => item.tick === state.tick);
-    const canAdd = !key && state.tick > 0 && track.value_type === "number"
+    const groupTrack = track.value_type === "number"
       && groupTargets?.[track.target.property]?.track === track.id;
+    const canAdd = groupTrack && !key && state.tick > 0;
+    const canEdit = groupTrack && Boolean(key);
     const label = trackLabel(track);
     const form = element("form", "", "field track-field");
     form.dataset.track = track.id;
@@ -355,9 +357,11 @@ function renderMotionInspector(panel, owned) {
     input.step = "any";
     input.id = `track-value-${owned.indexOf(track)}`;
     const candidate = state.preview;
-    const value = canAdd && candidate?.kind === "group-keyframe-add"
-      && candidate.track === track.id && candidate.keyframe_tick === state.tick
-      ? candidate.value : key?.value ?? state.motionValues?.[track.id];
+    const showCandidateValue = candidate?.track === track.id
+      && candidate.keyframe_tick === state.tick
+      && ((canAdd && candidate.kind === "group-keyframe-add")
+        || (canEdit && candidate.kind === "group-keyframe-edit" && candidate.keyframe === key.id));
+    const value = showCandidateValue ? candidate.value : key?.value ?? state.motionValues?.[track.id];
     input.value = value ?? "";
     input.readOnly = track.value_type !== "number" || (!key && !canAdd);
     const caption = element("label", label);
@@ -371,6 +375,11 @@ function renderMotionInspector(panel, owned) {
         return;
       }
       if (next === key.value) return;
+      if (canEdit) {
+        perform("preview-edit-group-keyframe", { track: track.id, keyframe: key.id, value: next },
+          `已预览 Tick ${state.tick} 的 ${label} 修改`);
+        return;
+      }
       const preview = group && ["translate.x", "translate.y"].includes(track.target.property)
         && track.keyframes.length > 1;
       perform(preview ? "preview-keyframe" : "track-keyframe", { track: track.id, value: next },
@@ -384,7 +393,8 @@ function renderMotionInspector(panel, owned) {
       event.preventDefault();
       commit();
     });
-    const title = canAdd ? `预览添加 ${label} 关键帧` : `应用 ${label} 关键帧值`;
+    const title = canAdd ? `预览添加 ${label} 关键帧`
+      : canEdit ? `预览修改 ${label} 关键帧` : `应用 ${label} 关键帧值`;
     const save = button(key ? "◆" : "◇", title, "outline keyed", commit);
     save.disabled = input.readOnly;
     form.append(caption, input, save);
@@ -392,7 +402,7 @@ function renderMotionInspector(panel, owned) {
   }
   panel.append(element("p", owned.length
     ? (groupTargets
-      ? "◆ 更改已有关键帧。◇ 在空闲的非零 Tick 预览添加关键帧。"
+      ? "◆ 预览修改已有关键帧。◇ 在空闲的非零 Tick 预览添加关键帧。"
       : "◆ 是已记录的关键帧，可直接更改。◇ 显示播放头处的采样值。")
     : "当前没有运动轨道。", "help"));
   if (group) renderGroupTrackAuthoring(panel, group.id);
@@ -558,9 +568,10 @@ function renderProject() {
     let summary = "预览对象位移，保留其他关键帧";
     if (preview.kind === "group-track-create") {
       summary = `建轨预览 · ${displayName(preview.group_id)} · ${parameterNames[preview.property]} · Tick 0 = ${preview.value} · ${interpolationNames[preview.interpolation]}`;
-    } else if (preview.kind === "group-keyframe-add") {
+    } else if (["group-keyframe-add", "group-keyframe-edit"].includes(preview.kind)) {
       const track = tracks().find((item) => item.id === preview.track);
-      summary = `添加关键帧 · ${displayName(trackOwner(track))} · ${trackLabel(track)} · Tick ${preview.keyframe_tick} = ${preview.value}`;
+      const label = preview.kind === "group-keyframe-add" ? "添加关键帧" : "修改关键帧";
+      summary = `${label} · ${displayName(trackOwner(track))} · ${trackLabel(track)} · Tick ${preview.keyframe_tick} = ${preview.value}`;
     }
     $("preview-summary").textContent = summary;
   }

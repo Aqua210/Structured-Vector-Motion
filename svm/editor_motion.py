@@ -91,8 +91,11 @@ class StudioPreparedEdit:
     group_preview: dict[str, Any] | None = None
 
     @property
-    def adds_group_keyframe(self) -> bool:
-        return self.group_preview is not None and self.group_preview["kind"] == "group-keyframe-add"
+    def is_group_keyframe_preview(self) -> bool:
+        return self.group_preview is not None and self.group_preview["kind"] in {
+            "group-keyframe-add",
+            "group-keyframe-edit",
+        }
 
     @property
     def document(self) -> dict[str, Any]:
@@ -305,13 +308,9 @@ class DocumentEditorSession:
             },
         )
 
-    def prepare_group_keyframe(
-        self, track_id: str, tick: int, value: Any, actor: GeneratorProvenance
-    ) -> StudioPreparedEdit:
+    def _studio_group_numeric_track(self, track_id: str) -> dict[str, Any]:
         if not isinstance(track_id, str) or not track_id:
             raise DocumentError("A Group Keyframe requires a Track ID")
-        if type(tick) is not int or tick <= 0:
-            raise DocumentError("A subsequent Group Keyframe requires a positive integer tick")
         document = self.document
         track = self._track(document, track_id)
         target = track["target"]
@@ -326,16 +325,29 @@ class DocumentEditorSession:
             raise DocumentError(
                 "A Group Keyframe requires an existing numeric Group Transform Track"
             )
-        if any(frame["tick"] == tick for frame in track["keyframes"]):
-            raise DocumentError(f"Track {track_id} already has a Keyframe at {tick}")
+        return track
+
+    @staticmethod
+    def _studio_group_keyframe_value(track: dict[str, Any], value: Any) -> int | float:
         if type(value) not in {int, float}:
             raise DocumentError("A Group Keyframe value must be a finite number")
         try:
             value = canonical_motion_number(value)
         except OverflowError as exc:
             raise DocumentError("A Group Keyframe value must be a finite number") from exc
-        if target["property"] == "scale" and value <= 0:
+        if track["target"]["property"] == "scale" and value <= 0:
             raise DocumentError("A Group scale Keyframe value must be positive")
+        return value
+
+    def prepare_group_keyframe(
+        self, track_id: str, tick: int, value: Any, actor: GeneratorProvenance
+    ) -> StudioPreparedEdit:
+        if type(tick) is not int or tick <= 0:
+            raise DocumentError("A subsequent Group Keyframe requires a positive integer tick")
+        track = self._studio_group_numeric_track(track_id)
+        if any(frame["tick"] == tick for frame in track["keyframes"]):
+            raise DocumentError(f"Track {track_id} already has a Keyframe at {tick}")
+        value = self._studio_group_keyframe_value(track, value)
 
         keyframe_prefix = self._keyframe_identity(track_id, tick)
         existing_ids = {frame["id"] for frame in track["keyframes"]}
@@ -363,6 +375,70 @@ class DocumentEditorSession:
             preview_id=f"preview:studio:{uuid4().hex}",
             group_preview={
                 "kind": "group-keyframe-add",
+                "track": track_id,
+                "keyframe": keyframe_id,
+                "keyframe_tick": tick,
+                "value": value,
+            },
+        )
+
+    def studio_keyframe_contract(
+        self, track: dict[str, Any], keyframe_id: str
+    ) -> AnchoredRegenerationContract:
+        anchors = tuple(
+            ImpactTarget("set_keyframe_value", track["id"], frame["id"])
+            for frame in track["keyframes"]
+            if frame["id"] != keyframe_id
+        )
+        impact = ImpactTarget("set_keyframe_value", track["id"], keyframe_id)
+        return AnchoredRegenerationContract(self.head, anchors, anchors, anchors, (impact,))
+
+    def prepare_group_keyframe_edit(
+        self,
+        track_id: str,
+        keyframe_id: str,
+        tick: int,
+        value: Any,
+        actor: GeneratorProvenance,
+    ) -> StudioPreparedEdit:
+        if not isinstance(keyframe_id, str) or not keyframe_id:
+            raise DocumentError("A Group Keyframe edit requires a Keyframe ID")
+        if type(tick) is not int or tick < 0:
+            raise DocumentError("A Group Keyframe edit requires a non-negative integer tick")
+        track = self._studio_group_numeric_track(track_id)
+        key = next((frame for frame in track["keyframes"] if frame["id"] == keyframe_id), None)
+        if key is None or key["tick"] != tick:
+            raise DocumentError("The Keyframe ID and tick must match an existing key on the Track")
+        value = self._studio_group_keyframe_value(track, value)
+        if canonical_motion_number(key["value"]) == value:
+            raise DocumentError("SetKeyframeValueChange must change the canonical value")
+
+        contract = (
+            self.studio_keyframe_contract(track, keyframe_id)
+            if track["target"]["property"] in {"translate.x", "translate.y"}
+            and len(track["keyframes"]) > 1
+            else None
+        )
+        head = self.head
+        identity = hashlib.sha256(
+            canonical_bytes((head, track_id, keyframe_id, tick, value))
+        ).hexdigest()
+        proposal = Proposal(
+            f"proposal:studio-group-keyframe-edit:{identity}",
+            head,
+            actor,
+            Transaction(
+                f"transaction:studio-group-keyframe-edit:{identity}",
+                (SetKeyframeValueChange(track_id, keyframe_id, value),),
+                "Studio Group Transform Keyframe edit",
+            ),
+        )
+        return replace(
+            self.prepare_studio_edit(proposal, contract),
+            preview_id=f"preview:studio:{uuid4().hex}",
+            group_preview={
+                "kind": "group-keyframe-edit",
+                "mode": "anchored" if contract is not None else "ordinary",
                 "track": track_id,
                 "keyframe": keyframe_id,
                 "keyframe_tick": tick,
@@ -423,10 +499,10 @@ class DocumentEditorSession:
         if prepared.group_preview is not None or prepared.contract is not None:
             if self.studio_preview is not prepared:
                 raise ProposalConflictError("待确认的修改已有更新")
-        if prepared.adds_group_keyframe:
+        if prepared.is_group_keyframe_preview:
             # Revalidate Policy before rendering. Evaluate into a separate
             # runtime so a failed acceptance leaves the pending cache intact.
-            validated = self.prepare_studio_edit(prepared.proposal)
+            validated = self.prepare_studio_edit(prepared.proposal, prepared.contract)
             prepared = replace(prepared, _runtime=validated._runtime)
         response = project(prepared)
         if prepared.contract is None:
