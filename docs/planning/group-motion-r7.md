@@ -4,7 +4,7 @@
 
 上游 `main` 与派工基线均为 `51dabfdcded91570ebb1321e0c653d48cffa037a`。R6
 发布提交 `5a99e344febd0994955f7457a1ad2a3a05590e9b` 已是其祖先，四格 main CI
-实际检出此发布 SHA。随后入库 R6 固定区间采样回归、发布复核与 #18 治理说明。
+实际检出此发布 SHA。随后入库 R6 固定区间采样回归、发布复核与 #18 治理说明。派工基线四格各通过 584 项 unittest 与 7 项 Armor。
 [R6 发布 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/47793451786) · [派工基线 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/48005335515) · [R6 台账](group-motion-r6.md)
 
 普通 Studio 工程的 Inspector 统一预览、取消和显式接受已有 Group `translate.x`、
@@ -29,12 +29,12 @@ Style/Opacity 和 Camera 轨道编辑排在后续。复用 Demo 001、Spec 31/32
 Inspector 发一个统一动作，服务端保留多键位移的锚定范围与提交路径，由单键位移、
 rotation、scale 的普通 Proposal 补齐其余改值。既有 HTTP 端点和 Phase 1 Inspector
 保留旧行为。新候选固定写入目标并各自使用会话级新令牌；播放头仅改变取样。
-待文档线提交确切协议并由策划签收后，实践和 CI 使用同一个完整 SHA。
+策划签收了 `cfa146d1392680a00abbda4a1df2188f50beb2bb` 的 §1–6，实践和 CI 均已收到此确切版本。文档线草案为 `c0eee45a07d8b83a215d7017d29bf361d0eebfb3`。文档续接环境报错后，策划在自己的分支上完成定稿，保留文档分支原提交。 [R7 冻结契约](../technical/group-motion-keyframe-edit-r7.md)
 
 | 线 | 分支 | 本轮责任 |
 | --- | --- | --- |
 | ① 策划 | `agent/planning-r7-group-keyframe-edit`、`codex/r7-group-keyframe-edit-integration` | 基线、契约签收、同提交门禁、直推和发布台账。 |
-| ② 文档 | `agent/docs-r7-group-keyframe-edit` | 既有接口对照、请求和候选协议、状态与错误、验收。 |
+| ② 文档 | `agent/docs-r7-group-keyframe-edit-contract` | 既有接口对照、请求和候选协议、状态与错误、验收。 |
 | ③ 实践 | `codex/r7-group-keyframe-edit` | 现有 Session、HTTP 和 Inspector 改值路径；复用现有范围证明。 |
 | ④ CI | `codex/r7-group-keyframe-edit-tests` | 先准备夹具，后按签收契约验证 HTTP、真实 Edge 和四格实际 checkout。 |
 | ⑤ 审查 | `agent/review-r7-group-keyframe-edit` | 先只读预审，后对确切候选独立验收并交报告 SHA。 |
@@ -73,9 +73,9 @@ rotation、scale 的普通 Proposal 补齐其余改值。既有 HTTP 端点和 P
 
 | 项目 | 最新证据 |
 | --- | --- |
-| 冻结契约 | 待文档提交及策划签收 |
-| 实践 | 待签收派发 |
-| 独立测试 | 夹具准备 |
+| 冻结契约 | `cfa146d1392680a00abbda4a1df2188f50beb2bb` |
+| 实践 | 已派发，待实现 SHA |
+| 独立测试 | 已派发，固定夹具交付待登记 |
 | 集成候选 | 待组装 |
 | 独立审查 | 只读预审 |
 | 上游 main | 待候选门禁 |
