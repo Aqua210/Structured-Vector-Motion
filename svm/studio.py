@@ -20,7 +20,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .adapters.svg_import import SVGImportAdapter
-from .anchored_regeneration import AnchoredRegenerationContract, ImpactTarget
 from .artifacts import ArtifactStore
 from .backends import GeometryBackend
 from .cli import _validate_schema
@@ -363,7 +362,7 @@ class Studio:
         preview = self._preview_state(prepared, tick)
         scene = (
             self.session.studio_scene_for_edit(tick)
-            if prepared.adds_group_keyframe
+            if prepared.is_group_keyframe_preview
             else self.session.studio_scene(tick)
         )
         state = self._project(self.store.get_document(self.head), tick, scene, self.box)
@@ -394,7 +393,7 @@ class Studio:
 
     def _check_group_keyframe_reopen(self, prepared: StudioPreparedEdit) -> None:
         preview = prepared.group_preview
-        if preview is None or not prepared.adds_group_keyframe:
+        if preview is None or not prepared.is_group_keyframe_preview:
             return
         document = prepared.document
         target = next(
@@ -457,7 +456,7 @@ class Studio:
             def project() -> dict[str, Any]:
                 scene = (
                     self.session.studio_scene_for_edit(tick)
-                    if active is not None and active.adds_group_keyframe
+                    if active is not None and active.is_group_keyframe_preview
                     else self.session.studio_scene(tick)
                 )
                 return self._project(document, tick, scene, self.box)
@@ -495,9 +494,18 @@ class Studio:
                 payload["track"], tick, payload["value"], ACTOR
             )
             return self._show_preview(prepared, tick)
+        if action == "preview-edit-group-keyframe":
+            if self.comparing:
+                raise ValueError("受控视频对照模式不支持统一预览改值")
+            if payload.keys() != {"action", "revision", "track", "keyframe", "tick", "value"}:
+                raise ValueError("改值预览需要轨道、关键帧、原时间和数值")
+            prepared = self.session.prepare_group_keyframe_edit(
+                payload["track"], payload["keyframe"], tick, payload["value"], ACTOR
+            )
+            return self._show_preview(prepared, tick)
         if action == "accept-preview":
             prepared = self.session.require_studio_preview(payload.get("preview"))
-            if prepared.adds_group_keyframe and payload.keys() - {
+            if prepared.is_group_keyframe_preview and payload.keys() - {
                 "action",
                 "revision",
                 "preview",
@@ -680,15 +688,9 @@ class Studio:
         if track["target"]["property"] not in {"translate.x", "translate.y"}:
             raise ValueError("范围预览仅支持对象组位移")
         key = next((frame for frame in track["keyframes"] if frame["tick"] == tick), None)
-        anchors = tuple(
-            ImpactTarget("set_keyframe_value", track["id"], frame["id"])
-            for frame in track["keyframes"]
-            if frame["tick"] != tick
-        )
-        if key is None or not anchors:
+        if key is None or len(track["keyframes"]) < 2:
             raise ValueError("请选择保留至少一个相邻关键帧的已有关键帧")
-        impact = ImpactTarget("set_keyframe_value", track["id"], key["id"])
-        contract = AnchoredRegenerationContract(self.head, anchors, anchors, anchors, (impact,))
+        contract = self.session.studio_keyframe_contract(track, key["id"])
         identity = _digest(self.head, payload)
         proposal = Proposal(
             f"proposal:studio-preview:{identity}",
