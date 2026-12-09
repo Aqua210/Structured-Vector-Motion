@@ -76,12 +76,28 @@ rotation、scale 的普通 Proposal 补齐其余改值。既有 HTTP 端点和 P
 | 冻结契约 | `cfa146d1392680a00abbda4a1df2188f50beb2bb` |
 | 实践 | `a0646c4c13a04e2ab2e689bce43b0922d45cf708` |
 | 独立测试 | 夹具 `42a5a62b55b563f722c8606c0ab9aaf6bba6056f` · HTTP / Edge `080c81d9309fd4c1f41914e76db91281454ca652` |
-| 集成候选 | 待组装 |
-| 独立审查 | 只读预审 |
-| 上游 main | 待候选门禁 |
+| 集成候选 | `03a983594a31c36d8039a88848e6952be9634909` · [四格 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/48081711655) |
+| 独立审查 | `f8243f71c68216291a63605db5d137e7173aaea6` · PASS · [审查报告](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/f8243f71c68216291a63605db5d137e7173aaea6/docs/reviews/r7-group-keyframe-edit-03a9835.md) |
+| 上游 main | 发布基线 `51dabfdcded91570ebb1321e0c653d48cffa037a` · [策划分支的发布复核](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/agent/planning-r7-group-keyframe-edit/docs/planning/group-motion-r7.md) |
 
 只读预审在固定基线上证实，旧接口允许某些当前帧可用、后续帧或开档失败的有限
 值。旧锚定重做相同请求还会复用候选标识。R7 的两类新候选包含范围证明和新令牌，
 以隔离这些旧行为。兼容入口继续按冻结契约保留，尤其 Phase 1 已有的确定性令牌回归。
 实践 SHA 的真实 Edge 预检覆盖 Demo 001 的四通道和 Spec 31 的两条单键位移，
 含 tick 0、移动播放头后接受、Undo/Redo 和固定取景重开。
+
+## 候选签收
+
+`03a983594a31c36d8039a88848e6952be9634909` 的四格 Actions 均实际检出候选 SHA，各
+通过 597 项全量 unittest、7 项 Armor 及静态检查和 CLI/Golden 冒烟。独立 CI
+通过 13 项 HTTP 与 Edge 回放。审查报告记录 104 项专项和 2 项交叉测试通过。
+两类候选分别实际经过普通与锚定接受。旧令牌和无令牌取消无法操作 R7 候选。
+Scale、刚体和 Camera 溢出在预览和接受处均原子拒绝。Demo 001 和 Spec 31 的
+12 对固定取景 FINAL SVG 重开前后逐字节一致。
+[候选四格](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/48081711655) · [独立签收](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/f8243f71c68216291a63605db5d137e7173aaea6/docs/reviews/r7-group-keyframe-edit-03a9835.md)
+
+签收后重新拉取上游 `main`，仍为派工基线。候选改动覆盖本文、冻结契约、Studio
+Session/HTTP/Inspector 及独立测试。Core、Schema、既有范围证明、Spec、Demo、
+#18 和 CI workflow 保持基线。专用本地 `main` 快进到候选并汇入本签收记录，
+发布提交相较已审候选的唯一文件差异为此台账。发布后在策划分支登记远端 SHA
+和 main 四格复核结果。
