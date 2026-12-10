@@ -2,16 +2,19 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
 PROTOTYPE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROTOTYPE))
+import manifest_validation as validation  # noqa: E402
 from manifest_validation import validate_manifest, validate_repository_policy  # noqa: E402
 
 
@@ -24,6 +27,7 @@ class AdmissionTests(unittest.TestCase):
         self.image("gray.png", [16, 128, 200, 255])
         self.image("mask.png", [255, 255, 0, 0])
         self.manifest = {
+            "schema": "svm-a011-real-photo-manifest-0.1",
             "source_kind": "test-fixture",
             "test_fixture": True,
             "authorization": {
@@ -128,7 +132,6 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(json.loads(result.stdout)["errors"][0]["code"], "MANIFEST_INVALID")
 
-
     def test_malformed_enum_values_are_structured_rejections(self):
         cases = [
             (
@@ -220,3 +223,142 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["errors"][0]["code"], "MANIFEST_INVALID")
+
+    def assert_blocked(self, code):
+        report = self.validate()
+        self.assertEqual(report["status"], "BLOCKED", report)
+        self.assertFalse(report["admission_ready"])
+        self.assertIn(code, [issue["code"] for issue in report["errors"]])
+
+    def test_nonobject_api(self):
+        for value in (None, [], "text", 123):
+            with self.subTest(value=value):
+                self.assertEqual(validate_manifest(value, root=self.root)["status"], "BLOCKED")
+                self.assertFalse(validate_repository_policy(value)["ok"])
+
+    def test_completion_evidence_type(self):
+        for value in ([], {}):
+            self.manifest["objects"][0]["completion_evidence"] = value
+            self.assert_blocked("EVIDENCE_INVALID")
+
+    def test_schema_and_unknown_fields(self):
+        self.manifest.pop("schema")
+        self.assert_blocked("INVALID_SCHEMA")
+        self.manifest["schema"] = "future"
+        self.assert_blocked("INVALID_SCHEMA")
+        self.manifest["schema"] = validation.SCHEMA
+        for block in (self.manifest, self.manifest["objects"][0], self.manifest["derived"]):
+            block["future"] = True
+            self.assert_blocked("UNKNOWN_FIELD")
+            del block["future"]
+
+    def test_visible_dimensions(self):
+        obj = self.manifest["objects"][0]
+        for size in ((1, 2), (3, 3)):
+            Image.new("L", size, 255).save(self.root / "visible.png")
+            obj.update(visible_mask="visible.png", visible_mask_sha256=self.sha("visible.png"))
+            self.assert_blocked("VISIBLE_DIMENSIONS")
+
+    def test_visible_digest_binds_bytes(self):
+        obj = self.manifest["objects"][0]
+        obj.update(visible_mask="mask.png", visible_mask_sha256=self.sha("mask.png"))
+        self.assertEqual(self.validate()["status"], "VERIFIED")
+        obj["visible_mask_sha256"] = self.sha("gray.png")
+        self.assert_blocked("VISIBLE_SHA_MISMATCH")
+        del obj["visible_mask_sha256"]
+        self.assert_blocked("VISIBLE_MASK_SHA_REQUIRED")
+
+    def test_invalid_rings(self):
+        obj = self.manifest["objects"][0]
+        for value in (float("inf"), float("nan"), 2**53 + 1, 10**400):
+            obj["complete_polygon"] = [[0, 0], [value, 0], [0, 1]]
+            self.assert_blocked("ANNOTATION_GEOMETRY")
+        obj["complete_polygon"] = [[0, 0], [2, 2], [0, 2], [2, 0]]
+        self.assert_blocked("ANNOTATION_GEOMETRY")
+        obj["complete_polygon"] = [[0, 0], [2, 0], [2, 2], [0, 2]]
+        hole = [[0.2, 0.2], [1, 0.2], [1, 1], [0.2, 1]]
+        for dx in (0.4, 0.8):
+            obj["holes"] = [hole, [[x + dx, y] for x, y in hole]]
+            self.assert_blocked("ANNOTATION_GEOMETRY")
+
+    def test_declared_paths(self):
+        for value in ("../file", "folder/file:stream", "NUL.png", "dir/COM1.txt"):
+            self.manifest["image"]["path"] = value
+            self.assert_blocked("PATH_ESCAPE")
+
+    def test_external_root_separation(self):
+        nested = self.root / "nested"
+        nested.mkdir()
+        for other in (self.root, nested, self.root.parent):
+            report = validate_manifest(
+                self.manifest, root=self.root, external_root=other, mode="fixture"
+            )
+            self.assertIn("EXTERNAL_ROOT_INVALID", [e["code"] for e in report["errors"]])
+
+    def test_link_component_rejected(self):
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside)
+            (target / "image.png").write_bytes((self.root / "source.png").read_bytes())
+            link = self.root / "alias"
+            if os.name == "nt":
+                subprocess.run(
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-Command",
+                        "New-Item -ItemType Junction -Path $env:A19_LINK "
+                        "-Target $env:A19_TARGET -ErrorAction Stop | Out-Null",
+                    ],
+                    check=True,
+                    env=os.environ | {"A19_LINK": str(link), "A19_TARGET": outside},
+                )
+            else:
+                link.symlink_to(target, target_is_directory=True)
+            self.manifest["image"]["path"] = "alias/image.png"
+            self.assert_blocked("PATH_ESCAPE")
+
+    def test_file_identity_changed_since_resolution(self):
+        path = self.root / "source.png"
+        checked = validation._resolve_inside(self.root, path.name, "PATH_ESCAPE")
+        replacement = self.root / "copy.png"
+        replacement.write_bytes(path.read_bytes())
+        replacement.replace(path)
+        self.assertIsNone(validation._read_bytes(path, checked.info))
+
+    def test_resource_limits_before_decode_or_read(self):
+        path = self.root / "large"
+        with path.open("wb") as f:
+            f.truncate(16 * 1024 * 1024 + 1)
+        with patch.object(os, "open", side_effect=AssertionError("must reject before open")):
+            self.assertIsNone(validation._read_bytes(path))
+        Image.new("L", (2000, 2001)).save(self.root / "source.png")
+        self.manifest["image"]["sha256"] = self.sha("source.png")
+        self.assert_blocked("IMAGE_UNREADABLE")
+
+    def test_corrupt_or_nonregular_source(self):
+        self.manifest["image"]["path"] = "directory"
+        (self.root / "directory").mkdir()
+        self.assert_blocked("IMAGE_MISSING_FILE")
+        (self.root / "source.png").write_bytes(b"damaged")
+        self.manifest["image"].update(path="source.png", sha256=self.sha("source.png"))
+        self.assert_blocked("IMAGE_UNREADABLE")
+
+    def test_admission_requires_review_before_material_io(self):
+        with patch.object(validation, "_read_bytes", side_effect=AssertionError("unexpected read")):
+            result = validate_manifest(self.manifest, root=self.root)
+            self.assertIn("AUTHORIZATION_NOT_REVIEWED", [e["code"] for e in result["errors"]])
+            self.assertFalse(result["admission_ready"])
+            self.manifest["authorization"]["redistribution"] = "denied"
+            self.assert_blocked("REDISTRIBUTION_DENIED")
+
+    def test_cli_invalid_encoding_and_infinity(self):
+        path = self.root / "invalid.json"
+        for data in (bytes([255]), b'{"value":Infinity}', b'{"value":-Infinity}'):
+            path.write_bytes(data)
+            proc = subprocess.run(
+                [sys.executable, str(PROTOTYPE / "manifest_validation.py"), str(path)],
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(json.loads(proc.stdout)["errors"][0]["code"], "MANIFEST_INVALID")

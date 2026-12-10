@@ -40,3 +40,29 @@ Malformed enum values are rejected as structured validation errors rather than
 raising an uncaught type error. The CLI also rejects duplicate JSON object keys
 and non-standard numeric tokens such as `NaN` and `Infinity`; it returns the
 same structured `MANIFEST_INVALID` refusal for ambiguous or invalid JSON.
+
+## R2 input and access boundary
+
+Full manifests must declare `schema` as `svm-a011-real-photo-manifest-0.1`.
+Unknown fields in the manifest or its records produce a structured rejection.
+The standalone repository-policy check accepts partial records and verifies a
+schema version when supplied. A visible mask requires its own SHA-256.
+
+The operator provisions local read-only material roots and controls their
+parents, mount configuration, contents and permissions. Fixture roots contain
+only generated test files. The external root must be a separate absolute
+directory outside Git. The CLI manifest path is an operator-selected input.
+This checkout has no trusted approval record. Real admission stops before any
+material read with `AUTHORIZATION_NOT_REVIEWED`. Its machine validation can be
+exercised in fixture mode. A genuine approval needs an independent record
+binding the material and its intended use.
+
+The reader rejects link components, reparse points, device names and ADS.
+POSIX opens each component relative to a directory descriptor with no-follow
+flags. Windows checks the final handle path before reading. File identity,
+size and modification time are checked across resolution, open and read.
+Hashing and decoding use the same bounded byte snapshot. Filesystem controls
+remain a deployment responsibility. Hard links, hostile mounts, a writable
+parent or an attacker controlling the host fall outside this threat model.
+The limits apply per file and per raster. A service processing arbitrary input
+would also need operation-wide resource limits and process isolation.
