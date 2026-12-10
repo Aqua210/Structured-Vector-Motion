@@ -14,14 +14,20 @@ photographs, restricted derivatives, and approval credentials outside Git.
 ## First supported raster profile
 
 Use read-only input roots under the operator's control. Originals are
-single-frame L/RGB PNG or JPEG, with no EXIF rotation. The canonical gray
-pixels are OpenCV grayscale decode without orientation. Derived grayscale
+single-frame 8-bit L/RGB PNG or JPEG, with no EXIF rotation. The source
+declarations are `color_space: "gray"` for L or `"rgb"` for RGB and
+`bit_depth: 8` per channel. They must match the encoded raster before
+grayscale conversion. The canonical gray pixels are OpenCV grayscale
+decode without orientation. Derived grayscale
 and masks are lossless single-channel 8-bit PNG. Gray must match the original
 decode pixel for pixel. Foreground is 255 for dark pixels `<= threshold`
 or light pixels `> threshold`; other pixels are 0. The prototype limits
 each read to 16 MiB and each raster to 4,000,000 pixels. Do not use this
 prototype as a sandbox for arbitrary untrusted files. Finite simple polygon
-rings are required; holes must be strictly inside the exterior.
+rings are required; holes must be strictly inside the exterior. Each 255
+visible-mask pixel must be global foreground and its center
+`(column + 0.5, row + 0.5)` must be inside that object's filled polygon.
+Centers on either an exterior or a hole boundary are rejected.
 
 ## Tests and promotion
 
@@ -59,7 +65,10 @@ binding the material and its intended use.
 
 The reader rejects link components, reparse points, device names and ADS.
 POSIX opens each component relative to a directory descriptor with no-follow
-flags. Windows checks the final handle path before reading. File identity,
+flags. Windows accepts ordinary local long paths and 8.3 aliases after
+checking the original and canonical components for reparse points and
+verifying they identify the same object. It checks the final handle path
+against the canonical long path before reading. File identity,
 size and modification time are checked across resolution, open and read.
 Hashing and decoding use the same bounded byte snapshot. Filesystem controls
 remain a deployment responsibility. Hard links, hostile mounts, a writable

@@ -24,6 +24,7 @@ from typing import Any, TypeGuard
 
 import mask_geometry as mg
 from PIL import Image, UnidentifiedImageError
+from shapely import contains_xy
 from shapely.errors import GEOSException
 from shapely.geometry import Polygon
 
@@ -372,8 +373,13 @@ def _validate_image(
     if not _positive_int(width) or not _positive_int(height):
         _error(errors, "IMAGE_DIMENSIONS", "image", "positive width/height required")
         return None
-    if not _non_empty(image.get("color_space")) or not _positive_int(image.get("bit_depth")):
-        _error(errors, "IMAGE_FORMAT", "image", "color_space and bit_depth are required")
+    color_space, bit_depth = image.get("color_space"), image.get("bit_depth")
+    if not isinstance(color_space, str) or color_space not in ("gray", "rgb"):
+        _error(errors, "IMAGE_FORMAT", "image.color_space", "expected gray or rgb")
+        return None
+    if type(bit_depth) is not int or bit_depth != 8:
+        _error(errors, "IMAGE_FORMAT", "image.bit_depth", "expected 8 bits per channel")
+        return None
     if not _sha(image.get("sha256")):
         _error(errors, "IMAGE_SHA", "image.sha256", "sha256:<64-hex> required")
     resolution = _resolve_path(image.get("path"), root, external_root, storage)
@@ -430,7 +436,11 @@ def _validate_image(
         return None
     if _sha(image.get("sha256")) and _content_sha(content) != image["sha256"]:
         _error(errors, "IMAGE_SHA_MISMATCH", "image.sha256", "image bytes do not match")
-    decoded = _decode_gray_bytes(content)
+    try:
+        decoded = _decode_gray_bytes(content, source_color_space=color_space)
+    except _SourceFormatMismatch as error:
+        _error(errors, "IMAGE_FORMAT_MISMATCH", "image", str(error))
+        return None
     if decoded is None:
         _error(errors, "IMAGE_UNREADABLE", "image.path", "image could not be decoded")
         return None
@@ -661,8 +671,10 @@ def _validate_objects(
         holes = obj.get("holes", [])
         if not isinstance(holes, list):
             _error(errors, "HOLES_INVALID", f"{base}.holes", "holes must be a list")
+        geometry = None
         if isinstance(polygon, list) and len(polygon) >= 3 and isinstance(holes, list):
-            if not _valid_polygon(polygon, holes):
+            geometry = _annotation_polygon(polygon, holes)
+            if geometry is None:
                 _error(
                     errors,
                     "ANNOTATION_GEOMETRY",
@@ -855,7 +867,8 @@ def _validate_objects(
                 errors, "VISIBLE_UNREADABLE", f"{base}.visible_mask", "mask could not be decoded"
             )
             continue
-        if not _is_binary(visible):
+        visible_is_binary = _is_binary(visible)
+        if not visible_is_binary:
             _error(errors, "VISIBLE_VALUES", f"{base}.visible_mask", "mask must contain only 0/255")
         if image is not None and (visible.shape[1], visible.shape[0]) != (image[0], image[1]):
             _error(
@@ -879,9 +892,24 @@ def _validate_objects(
                 f"{base}.visible_mask",
                 "visible mask escapes binary mask",
             )
+        if geometry is not None and visible_is_binary and not _visible_in_object(visible, geometry):
+            _error(
+                errors,
+                "VISIBLE_OUTSIDE_OBJECT",
+                f"{base}.visible_mask",
+                "visible pixel centers must lie strictly inside the object's filled polygon",
+            )
 
 
-def _valid_polygon(outer: list[Any], holes: list[Any]) -> bool:
+def _visible_in_object(visible: Any, geometry: Polygon) -> bool:
+    rows, columns = visible.nonzero()
+    try:
+        return bool(contains_xy(geometry, columns + 0.5, rows + 0.5).all())
+    except GEOSException:
+        return False
+
+
+def _annotation_polygon(outer: list[Any], holes: list[Any]) -> Polygon | None:
     def valid_ring(ring: Any) -> bool:
         return (
             isinstance(ring, list)
@@ -901,23 +929,25 @@ def _valid_polygon(outer: list[Any], holes: list[Any]) -> bool:
 
     try:
         if not valid_ring(outer) or not all(valid_ring(hole) for hole in holes):
-            return False
+            return None
         shell = Polygon(outer)
         if not shell.is_valid or not math.isfinite(shell.area) or shell.area <= 0:
-            return False
+            return None
         for hole in holes:
             inner = Polygon(hole)
             if not inner.is_valid or not shell.contains(inner) or shell.boundary.intersects(inner):
-                return False
+                return None
         polygon = Polygon(outer, holes)
-        return bool(
+        if (
             polygon.is_valid
             and polygon.boundary.is_simple
             and math.isfinite(polygon.area)
             and polygon.area > 0
-        )
+        ):
+            return polygon
+        return None
     except (GEOSException, TypeError, ValueError, OverflowError):
-        return False
+        return None
 
 
 def _validate_completion_source(
@@ -1141,7 +1171,12 @@ def _resolve_inside(base: Path, relative: str, escape_code: str) -> _PathResolut
     try:
         base_resolved = base.absolute()
         candidate = base_resolved / relative
-        if _linked_component(candidate) or candidate.resolve() != candidate:
+        if _linked_component(candidate):
+            return _PathResolution("invalid", code=escape_code, message="linked or ambiguous path")
+        if os.name == "nt":
+            base_resolved = _canonical_windows_path(base_resolved, base_resolved.lstat())
+            candidate = base_resolved / relative
+        elif candidate.resolve() != candidate:
             return _PathResolution("invalid", code=escape_code, message="linked or ambiguous path")
 
     except (OSError, RuntimeError, ValueError) as error:
@@ -1154,7 +1189,11 @@ def _resolve_inside(base: Path, relative: str, escape_code: str) -> _PathResolut
             info = candidate.lstat()
         except FileNotFoundError:
             info = None
-    except OSError:
+        if os.name == "nt" and info is not None:
+            candidate = _canonical_windows_path(candidate, info)
+            if candidate.parts[: len(base_resolved.parts)] != base_resolved.parts:
+                raise ValueError("canonical path outside root")
+    except (OSError, RuntimeError):
         return _PathResolution("invalid", code="PATH_INVALID", message="cannot inspect path")
     except ValueError:
         return _PathResolution(
@@ -1211,10 +1250,9 @@ def _safe_root(path: Path) -> bool:
 
 
 def _local_path(path: Path) -> bool:
-    return (
-        not path.drive.startswith("\\\\")
-        and _unsafe_relative_path("/".join(path.parts[1:])) is None
-    )
+    if os.name == "nt" and (not re.fullmatch(r"[A-Za-z]:", path.drive) or not path.root):
+        return False
+    return _unsafe_relative_path("/".join(path.parts[1:])) is None
 
 
 def _valid_external_root(path: Path, root: Path) -> bool:
@@ -1230,6 +1268,22 @@ def _valid_external_root(path: Path, root: Path) -> bool:
         )
     except (OSError, RuntimeError, ValueError):
         return False
+
+
+def _canonical_windows_path(path: Path, expected: os.stat_result) -> Path:
+    """Resolve an ordinary local DOS path, retaining the identity across spellings."""
+    if not _local_path(path) or _linked_component(path):
+        raise ValueError("expected a local non-reparse Windows path")
+    canonical = path.resolve(strict=True)
+    if (
+        not _local_path(canonical)
+        or _linked_component(canonical)
+        or not expected.st_ino
+        or not os.path.samestat(expected, canonical.lstat())
+        or not os.path.samestat(expected, path.lstat())
+    ):
+        raise ValueError("Windows path identity could not be verified")
+    return canonical
 
 
 def _windows_handle_matches(fd: int, expected: Path) -> bool:
@@ -1271,9 +1325,10 @@ def _read_bytes(path: Path, expected: os.stat_result | None = None) -> bytes | N
             if _linked_component(path):
                 return None
             if os.name == "nt":
+                canonical = _canonical_windows_path(path, before)
                 descriptor = os.open(path, os.O_RDONLY | os.O_BINARY)
                 stack.callback(os.close, descriptor)
-                if not _windows_handle_matches(descriptor, path):
+                if not _windows_handle_matches(descriptor, canonical):
                     return None
             else:
                 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -1345,6 +1400,12 @@ def _read_checked_bytes(
 
 def _path_within(path: Path, base: Path) -> bool:
     try:
+        if os.name == "nt":
+            base_absolute = base.absolute()
+            path_absolute = path.absolute()
+            base_resolved = _canonical_windows_path(base_absolute, base_absolute.lstat())
+            candidate = _canonical_windows_path(path_absolute, path_absolute.lstat())
+            return candidate.parts[: len(base_resolved.parts)] == base_resolved.parts
         base_resolved = base.resolve()
         if _linked_component(path) or base_resolved != base.absolute():
             return False
@@ -1354,7 +1415,13 @@ def _path_within(path: Path, base: Path) -> bool:
     return True
 
 
-def _decode_gray_bytes(content: bytes, *, derived: bool = False) -> Any | None:
+class _SourceFormatMismatch(Exception):
+    """Encoded source raster conflicts with the supported declaration."""
+
+
+def _decode_gray_bytes(
+    content: bytes, *, derived: bool = False, source_color_space: str | None = None
+) -> Any | None:
     if not content or len(content) > MAX_INPUT_BYTES:
         return None
     try:
@@ -1364,10 +1431,26 @@ def _decode_gray_bytes(content: bytes, *, derived: bool = False) -> Any | None:
             size = image.size
             if size[0] * size[1] > MAX_IMAGE_PIXELS or getattr(image, "n_frames", 1) != 1:
                 return None
-            if image.mode not in (("L",) if derived else ("L", "RGB")):
-                return None
-            if not derived and image.getexif().get(274, 1) != 1:
-                return None
+            if derived:
+                if image.mode != "L":
+                    return None
+            else:
+                if image.getexif().get(274, 1) != 1:
+                    return None
+                # PNG IHDR carries the encoded precision; Pillow mode RGB may also
+                # represent an RGB16 PNG after conversion. JPEG reports SOF precision.
+                if image.format == "PNG":
+                    if len(content) < 33 or content[12:16] != b"IHDR":
+                        return None
+                    bits = content[24]
+                    color = {0: "gray", 2: "rgb"}.get(content[25])
+                else:
+                    bits = getattr(image, "bits", None)
+                    color = {"L": "gray", "RGB": "rgb"}.get(image.mode)
+                if bits != 8 or color is None or color != source_color_space:
+                    raise _SourceFormatMismatch("encoded raster must match declared gray8 or RGB8")
+                if image.mode != {"gray": "L", "rgb": "RGB"}[color]:
+                    return None
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError, SyntaxError):
         return None
     cv2, np = mg._opencv()

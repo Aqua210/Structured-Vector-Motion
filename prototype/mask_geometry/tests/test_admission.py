@@ -91,6 +91,50 @@ class AdmissionTests(unittest.TestCase):
         self.manifest["derived"]["binary_mask_sha256"] = self.sha("mask.png")
         self.assertEqual(self.validate()["status"], "VERIFIED")
 
+    def test_source_profile_matches_png_and_jpeg(self):
+        self.image("gray.png", [64] * 4)
+        self.image("mask.png", [255] * 4)
+        self.manifest["derived"].update(
+            gray8_sha256=self.sha("gray.png"), binary_mask_sha256=self.sha("mask.png")
+        )
+        for format_name in ("PNG", "JPEG"):
+            for mode, pixels, color in (("L", 64, "gray"), ("RGB", (64, 64, 64), "rgb")):
+                with self.subTest(format=format_name, mode=mode):
+                    Image.new(mode, (2, 2), pixels).save(self.root / "source.png", format_name)
+                    self.manifest["image"].update(
+                        sha256=self.sha("source.png"), color_space=color, bit_depth=8
+                    )
+                    result = self.validate()
+                    self.assertEqual(result["status"], "VERIFIED", result)
+                    other = "rgb" if color == "gray" else "gray"
+                    self.manifest["image"]["color_space"] = other
+                    self.assert_blocked("IMAGE_FORMAT_MISMATCH")
+
+    def test_source_profile_rejects_false_declarations(self):
+        for name, value in (
+            ("color_space", "CMYK"),
+            ("color_space", []),
+            ("bit_depth", 16),
+            ("bit_depth", True),
+        ):
+            with self.subTest(field=name, value=value):
+                image = self.manifest["image"]
+                original = image[name]
+                image[name] = value
+                self.assert_blocked("IMAGE_FORMAT")
+                image[name] = original
+
+    def test_source_profile_rejects_encoded_16_bit_before_grayscale_conversion(self):
+        cv2, np = validation.mg._opencv()
+        for shape, color in (((2, 2), "gray"), ((2, 2, 3), "rgb")):
+            with self.subTest(color=color):
+                ok, encoded = cv2.imencode(".png", np.full(shape, 1024, dtype=np.uint16))
+                self.assertTrue(ok)
+                self.assertEqual(encoded[24], 16)
+                (self.root / "source.png").write_bytes(encoded.tobytes())
+                self.manifest["image"].update(sha256=self.sha("source.png"), color_space=color)
+                self.assert_blocked("IMAGE_FORMAT_MISMATCH")
+
     def test_gray_pixels_must_agree_with_declared_source(self):
         self.image("gray.png", [15, 128, 200, 255])
         self.manifest["derived"]["gray8_sha256"] = self.sha("gray.png")
@@ -268,6 +312,54 @@ class AdmissionTests(unittest.TestCase):
         del obj["visible_mask_sha256"]
         self.assert_blocked("VISIBLE_MASK_SHA_REQUIRED")
 
+    def test_visible_mask_must_belong_to_its_own_object(self):
+        obj = self.manifest["objects"][0]
+        obj.update(visible_mask="mask.png", visible_mask_sha256=self.sha("mask.png"))
+        second = dict(obj, id="fixture-2", complete_polygon=[[0, 1], [2, 1], [2, 2], [0, 2]])
+        self.manifest["objects"].append(second)
+        report = self.validate()
+        self.assertEqual(report["status"], "BLOCKED", report)
+        self.assertFalse(report["admission_ready"])
+        self.assertEqual(
+            [(issue["code"], issue["path"]) for issue in report["errors"]],
+            [("VISIBLE_OUTSIDE_OBJECT", "objects[1].visible_mask")],
+        )
+
+    def test_visible_mask_uses_pixel_centers_and_excludes_holes_and_boundaries(self):
+        obj = self.manifest["objects"][0]
+        self.image("visible.png", [0, 255, 0, 0])
+        obj.update(
+            visible_mask="visible.png",
+            visible_mask_sha256=self.sha("visible.png"),
+            visibility="occluded",
+            completion_evidence="manual",
+            completion_note="generated fixture",
+            annotator="fixture",
+            complete_polygon=[[0, 0], [2, 0], [2, 2], [0, 2]],
+        )
+        obj["holes"] = [[[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]]]
+        result = self.validate()
+        self.assertEqual(result["status"], "VERIFIED", result)
+        self.assertFalse(result["admission_ready"])
+
+        for hole in (
+            [[1.25, 0.25], [1.75, 0.25], [1.75, 0.75], [1.25, 0.75]],
+            [[1.5, 0.25], [1.75, 0.25], [1.75, 0.75], [1.5, 0.75]],
+        ):
+            with self.subTest(hole=hole):
+                obj["holes"] = [hole]
+                self.assert_blocked("VISIBLE_OUTSIDE_OBJECT")
+        del obj["holes"]
+        obj["complete_polygon"] = [[0, 0], [1.5, 0], [1.5, 2], [0, 2]]
+        self.assert_blocked("VISIBLE_OUTSIDE_OBJECT")
+
+    def test_visible_mask_still_requires_global_foreground(self):
+        obj = self.manifest["objects"][0]
+        obj["complete_polygon"] = [[0, 0], [2, 0], [2, 2], [0, 2]]
+        self.image("visible.png", [0, 0, 255, 0])
+        obj.update(visible_mask="visible.png", visible_mask_sha256=self.sha("visible.png"))
+        self.assert_blocked("VISIBLE_NOT_SUBSET")
+
     def test_invalid_rings(self):
         obj = self.manifest["objects"][0]
         for value in (float("inf"), float("nan"), 2**53 + 1, 10**400):
@@ -297,29 +389,118 @@ class AdmissionTests(unittest.TestCase):
 
     def test_link_component_rejected(self):
         with tempfile.TemporaryDirectory() as outside:
-            target = Path(outside)
-            (target / "image.png").write_bytes((self.root / "source.png").read_bytes())
-            link = self.root / "alias"
-            if os.name == "nt":
-                subprocess.run(
-                    [
-                        "powershell",
-                        "-NoProfile",
-                        "-Command",
-                        "New-Item -ItemType Junction -Path $env:A19_LINK "
-                        "-Target $env:A19_TARGET -ErrorAction Stop | Out-Null",
-                    ],
-                    check=True,
-                    env=os.environ | {"A19_LINK": str(link), "A19_TARGET": outside},
-                )
-            else:
-                link.symlink_to(target, target_is_directory=True)
-            self.manifest["image"]["path"] = "alias/image.png"
-            self.assert_blocked("PATH_ESCAPE")
+            inside = self.root / "inside"
+            inside.mkdir()
+            for target in (inside, Path(outside)):
+                with self.subTest(target=target):
+                    self.assert_link_rejected(target)
+        self.assertEqual(self.validate()["status"], "VERIFIED")
+
+    def assert_link_rejected(self, target):
+        (target / "image.png").write_bytes((self.root / "source.png").read_bytes())
+        link = self.root / f"alias-{target.name}"
+        if os.name == "nt":
+            subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "New-Item -ItemType Junction -Path $env:A19_LINK "
+                    "-Target $env:A19_TARGET -ErrorAction Stop | Out-Null",
+                ],
+                check=True,
+                env=os.environ | {"A19_LINK": str(link), "A19_TARGET": str(target)},
+            )
+        else:
+            link.symlink_to(target, target_is_directory=True)
+        relative = f"{link.name}/image.png"
+        checked = validation._resolve_inside(self.root, relative, "PATH_ESCAPE")
+        self.assertEqual(checked.message, "linked or ambiguous path")
+        self.manifest["image"]["path"] = relative
+        self.assert_blocked("PATH_ESCAPE")
+        self.manifest["image"]["path"] = "source.png"
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows short paths")
+    def test_windows_cli_accepts_long_and_short_local_paths(self):
+        import ctypes
+        from ctypes import wintypes
+
+        long_root = self.root / "fixture material directory"
+        long_root.mkdir()
+        for name in ("source.png", "gray.png", "mask.png"):
+            (long_root / name).write_bytes((self.root / name).read_bytes())
+        long_manifest = self.root / "photo admission manifest.json"
+        long_manifest.write_text(json.dumps(self.manifest), encoding="utf-8")
+        short_name = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+        short_name.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+        short_name.restype = wintypes.DWORD
+
+        def alias(path):
+            buffer = ctypes.create_unicode_buffer(32768)
+            length = short_name(str(path), buffer, len(buffer))
+            if not 0 < length < len(buffer):
+                self.skipTest("Windows volume did not provide a short path")
+            result = Path(buffer.value)
+            if result.name == path.name:
+                self.skipTest("Windows volume did not create an 8.3 alias")
+            self.assertTrue(result.samefile(path))
+            return result
+
+        manifests = (long_manifest, alias(long_manifest))
+        roots = (long_root, alias(long_root))
+        for payload, code, state in (
+            (json.dumps(self.manifest), 0, "VERIFIED"),
+            ("{", 1, "BLOCKED"),
+        ):
+            long_manifest.write_text(payload, encoding="utf-8")
+            for manifest in manifests:
+                for root in roots:
+                    with self.subTest(code=code, manifest=manifest.name, root=root.name):
+                        result = subprocess.run(
+                            [
+                                sys.executable,
+                                str(PROTOTYPE / "manifest_validation.py"),
+                                str(manifest),
+                                "--root",
+                                str(root),
+                                "--mode",
+                                "fixture",
+                            ],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                        self.assertTrue(result.stdout, result.stderr)
+                        report = json.loads(result.stdout)
+                        self.assertEqual(report["status"], state, report)
+                        self.assertFalse(report["admission_ready"])
+                        if code:
+                            self.assertEqual(report["errors"][0]["code"], "MANIFEST_INVALID")
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows final-handle validation")
+    def test_windows_rejects_a_different_opened_target_before_reading(self):
+        path = self.root / "source.png"
+        other = self.root / "gray.png"
+        expected = path.lstat()
+        self.assertIsNotNone(validation._read_bytes(path, expected))
+        actual_open = os.open
+        with (
+            patch.object(os, "open", side_effect=lambda _, flags: actual_open(other, flags)),
+            patch.object(
+                validation, "_windows_handle_matches", wraps=validation._windows_handle_matches
+            ) as handle_check,
+            patch.object(os, "fdopen", side_effect=AssertionError("must reject before reading")),
+        ):
+            self.assertIsNone(validation._read_bytes(path, expected))
+        handle_check.assert_called_once()
 
     def test_file_identity_changed_since_resolution(self):
         path = self.root / "source.png"
         checked = validation._resolve_inside(self.root, path.name, "PATH_ESCAPE")
+        self.assertEqual(checked.status, "resolved", checked)
+        self.assertIsNotNone(checked.info)
+        self.assertEqual(validation._read_bytes(path, checked.info), path.read_bytes())
         replacement = self.root / "copy.png"
         replacement.write_bytes(path.read_bytes())
         replacement.replace(path)
