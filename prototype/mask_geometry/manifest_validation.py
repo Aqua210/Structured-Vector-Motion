@@ -47,14 +47,6 @@ INTERNAL_ONLY_INLINE_FIELDS = (
 )
 
 
-FIELDS = (
-    "complete_polygon",
-    "holes",
-    "layer",
-    "completion_note",
-)
-
-
 # Deployment-owned approval of the complete canonical manifest after rights review.
 # This public checkout has no independently substantiated real-photo grant.
 REVIEWED_GRANTS: dict[str, str] = {}  # canonical manifest SHA -> reviewed grant file SHA
@@ -102,6 +94,17 @@ def _check_fields(
 
 
 @dataclass(frozen=True)
+class _TrustedRoot:
+    """Directory handle and immutable identity scoped to one manifest validation."""
+
+    original: Path
+    canonical: Path
+    handle: int
+    identity: tuple[int, int]
+    info: os.stat_result
+
+
+@dataclass(frozen=True)
 class _PathResolution:
     """Outcome of admitting one declared path.
 
@@ -142,36 +145,50 @@ def validate_manifest(
             "authorization",
             "independent approval required before reading material",
         )
-    if not errors:
-        if not _safe_root(root):
-            _error(errors, "ROOT_INVALID", "root", "expected a local directory")
-        elif external_root is not None and (
-            not _safe_root(external_root) or not _valid_external_root(external_root, root)
-        ):
-            _error(
-                errors,
-                "EXTERNAL_ROOT_INVALID",
-                "external_root",
-                "expected a separate local directory",
+    with ExitStack() as stack:
+        repo = None
+        external = None
+        if not errors:
+            repo = _pin_root(root, stack)
+            if repo is None:
+                _error(errors, "ROOT_INVALID", "root", "cannot verify repository directory")
+            elif external_root is not None:
+                external = _pin_root(external_root, stack)
+                if (
+                    external is None
+                    or not external_root.is_absolute()
+                    or external.identity == repo.identity
+                    or not _valid_external_root(external.canonical, repo.canonical)
+                ):
+                    _error(
+                        errors,
+                        "EXTERNAL_ROOT_INVALID",
+                        "external_root",
+                        "expected a separate local directory",
+                    )
+        if repo is not None and not errors:
+            image = _validate_image(manifest, repo, external, mode, unverified, errors, warnings)
+            binary = _validate_derived(
+                manifest, repo, external, image, mode, unverified, errors, warnings
             )
-    if not errors:
-        image = _validate_image(manifest, root, external_root, mode, unverified, errors, warnings)
-        binary = _validate_derived(
-            manifest, root, external_root, image, mode, unverified, errors, warnings
-        )
-        _validate_objects(
-            manifest,
-            root,
-            external_root,
-            image,
-            binary,
-            mode,
-            repo_visibility,
-            unverified,
-            errors,
-            warnings,
-        )
-        _validate_frames(manifest, errors)
+            _validate_objects(
+                manifest,
+                repo,
+                external,
+                image,
+                binary,
+                mode,
+                repo_visibility,
+                unverified,
+                errors,
+                warnings,
+            )
+            _validate_frames(manifest, errors)
+            for field, directory in (("root", repo), ("external_root", external)):
+                if directory is not None and not _root_matches(directory):
+                    _error(
+                        errors, "ROOT_CHANGED", field, "directory identity changed or unavailable"
+                    )
     if errors:
         status = "BLOCKED"
     elif unverified:
@@ -355,8 +372,8 @@ def _validate_repository_policy(
 
 def _validate_image(
     manifest: dict[str, Any],
-    root: Path,
-    external_root: Path | None,
+    root: _TrustedRoot,
+    external_root: _TrustedRoot | None,
     mode: str,
     unverified: list[dict[str, str]],
     errors: list[dict[str, str]],
@@ -451,8 +468,8 @@ def _validate_image(
 
 def _validate_derived(
     manifest: dict[str, Any],
-    root: Path,
-    external_root: Path | None,
+    root: _TrustedRoot,
+    external_root: _TrustedRoot | None,
     image: tuple[int, int, Any] | None,
     mode: str,
     unverified: list[dict[str, str]],
@@ -626,8 +643,8 @@ def _validate_derived(
 
 def _validate_objects(
     manifest: dict[str, Any],
-    root: Path,
-    external_root: Path | None,
+    root: _TrustedRoot,
+    external_root: _TrustedRoot | None,
     image: tuple[int, int, Any] | None,
     binary: Any | None,
     mode: str,
@@ -953,8 +970,8 @@ def _annotation_polygon(outer: list[Any], holes: list[Any]) -> Polygon | None:
 def _validate_completion_source(
     obj: dict[str, Any],
     base: str,
-    root: Path,
-    external_root: Path | None,
+    root: _TrustedRoot,
+    external_root: _TrustedRoot | None,
     repo_visibility: str,
     redistribution: Any,
     mode: str,
@@ -1128,8 +1145,8 @@ def _inline_annotation_paths(manifest: dict[str, Any]) -> list[str]:
 
 def _resolve_path(
     value: Any,
-    root: Path,
-    external_root: Path | None,
+    root: _TrustedRoot,
+    external_root: _TrustedRoot | None,
     storage: Any,
 ) -> _PathResolution:
     if not _non_empty(value):
@@ -1167,16 +1184,15 @@ def _resolve_path(
     )
 
 
-def _resolve_inside(base: Path, relative: str, escape_code: str) -> _PathResolution:
+def _resolve_inside(base: _TrustedRoot, relative: str, escape_code: str) -> _PathResolution:
     try:
-        base_resolved = base.absolute()
+        if not _root_matches(base):
+            return _PathResolution("invalid", code="ROOT_CHANGED", message="unverified root")
+        base_resolved = base.canonical
         candidate = base_resolved / relative
         if _linked_component(candidate):
             return _PathResolution("invalid", code=escape_code, message="linked or ambiguous path")
-        if os.name == "nt":
-            base_resolved = _canonical_windows_path(base_resolved, base_resolved.lstat())
-            candidate = base_resolved / relative
-        elif candidate.resolve() != candidate:
+        if os.name != "nt" and candidate.resolve() != candidate:
             return _PathResolution("invalid", code=escape_code, message="linked or ambiguous path")
 
     except (OSError, RuntimeError, ValueError) as error:
@@ -1236,14 +1252,105 @@ def _linked_component(path: Path) -> bool:
     return False
 
 
-def _safe_root(path: Path) -> bool:
+def _open_directory(path: Path, stack: ExitStack) -> int:
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateFileW
+        create.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        create.restype = wintypes.HANDLE
+        close = kernel.CloseHandle
+        close.argtypes = [wintypes.HANDLE]
+        close.restype = wintypes.BOOL
+        # READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING.
+        # BACKUP_SEMANTICS opens a directory; OPEN_REPARSE_POINT avoids following it.
+        handle = create(str(path), 0x80, 7, None, 3, 0x02000000 | 0x00200000, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        stack.callback(close, handle)
+        return handle
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(path.anchor, flags)
+    stack.callback(os.close, directory)
+    for part in path.parts[1:]:
+        directory = os.open(part, flags, dir_fd=directory)
+        stack.callback(os.close, directory)
+    return directory
+
+
+def _directory_identity(handle: int) -> tuple[int, int]:
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class FileIdInfo(ctypes.Structure):
+            _fields_ = [("volume", ctypes.c_uint64), ("file_id", ctypes.c_ubyte * 16)]
+
+        query = ctypes.WinDLL("kernel32", use_last_error=True).GetFileInformationByHandleEx
+        query.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        query.restype = wintypes.BOOL
+        info = FileIdInfo()
+        if not query(handle, 18, ctypes.byref(info), ctypes.sizeof(info)):  # FileIdInfo
+            raise ctypes.WinError(ctypes.get_last_error())
+        return info.volume, int.from_bytes(bytes(info.file_id), "little")
+
+    opened = os.fstat(handle)
+    return opened.st_dev, opened.st_ino
+
+
+def _pin_root(path: Path, stack: ExitStack) -> _TrustedRoot | None:
     try:
         path = path.absolute()
+        if not _local_path(path) or path == Path(path.anchor) or _linked_component(path):
+            return None
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or not info.st_ino:
+            return None
+        handle = _open_directory(path, stack)
+        identity = _directory_identity(handle)
+        if not identity[1]:
+            return None
+        if os.name == "nt":
+            canonical = _canonical_windows_path(path, info)
+        else:
+            if identity != (info.st_dev, info.st_ino):
+                return None
+            canonical = path.resolve(strict=True)
+        root = _TrustedRoot(path, canonical, handle, identity, info)
+        return root if _root_matches(root) else None
+    except (AttributeError, OSError, RuntimeError, ValueError):
+        return None
+
+
+def _root_matches(root: _TrustedRoot) -> bool:
+    """Compare current bindings to the original handle, never to a refreshed baseline."""
+    try:
+        if _directory_identity(root.handle) != root.identity:
+            return False
+        if _linked_component(root.original) or not os.path.samestat(
+            root.info, root.original.lstat()
+        ):
+            return False
+        if os.name == "nt":
+            if _canonical_windows_path(root.original, root.info).parts != root.canonical.parts:
+                return False
+            # Compare full FILE_ID_INFO values only with other FILE_ID_INFO values.
+            with ExitStack() as stack:
+                current = _open_directory(root.canonical, stack)
+                return _directory_identity(current) == root.identity
         return (
-            _local_path(path)
-            and path != Path(path.anchor)
-            and not _linked_component(path)
-            and path.is_dir()
+            root.original == root.canonical and root.original.resolve(strict=True) == root.canonical
         )
     except (AttributeError, OSError, RuntimeError, ValueError):
         return False
@@ -1300,7 +1407,9 @@ def _windows_handle_matches(fd: int, expected: Path) -> bool:
     return bool(0 < length < len(buffer) and buffer.value == prefix + str(expected))
 
 
-def _read_bytes(path: Path, expected: os.stat_result | None = None) -> bytes | None:
+def _read_bytes(
+    path: Path, expected: os.stat_result | None = None, *, root: _TrustedRoot | None = None
+) -> bytes | None:
     """Read one immutable snapshot from a file handle.
 
     The handle is opened once, checked to be a regular file, and read before
@@ -1332,9 +1441,14 @@ def _read_bytes(path: Path, expected: os.stat_result | None = None) -> bytes | N
                     return None
             else:
                 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-                parent = os.open(path.anchor, flags)
-                stack.callback(os.close, parent)
-                for part in path.parts[1:-1]:
+                if root is None:  # The CLI manifest is selected separately by the operator.
+                    parent = os.open(path.anchor, flags)
+                    stack.callback(os.close, parent)
+                    parts = path.parts[1:-1]
+                else:
+                    parent = root.handle
+                    parts = path.relative_to(root.canonical).parts[:-1]
+                for part in parts:
                     parent = os.open(part, flags, dir_fd=parent)
                     stack.callback(os.close, parent)
                 descriptor = os.open(
@@ -1348,6 +1462,8 @@ def _read_bytes(path: Path, expected: os.stat_result | None = None) -> bytes | N
                 or opened.st_size != before.st_size
                 or opened.st_mtime_ns != before.st_mtime_ns
             ):
+                return None
+            if root is not None and not _root_matches(root):
                 return None
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
                 content = handle.read(opened.st_size + 1)
@@ -1367,7 +1483,7 @@ def _read_bytes(path: Path, expected: os.stat_result | None = None) -> bytes | N
 
 def _read_checked_bytes(
     path: Path,
-    base: Path,
+    base: _TrustedRoot,
     errors: list[dict[str, str]],
     field: str,
     unreadable_code: str,
@@ -1383,7 +1499,7 @@ def _read_checked_bytes(
     if not _path_within(path, base):
         _error(errors, "PATH_ESCAPE", field, "path outside configured root")
         return None
-    content = _read_bytes(path, expected)
+    content = _read_bytes(path, expected, root=base)
     if content is None:
         _error(errors, unreadable_code, field, "bytes could not be read")
         return None
@@ -1398,18 +1514,16 @@ def _read_checked_bytes(
     return content
 
 
-def _path_within(path: Path, base: Path) -> bool:
+def _path_within(path: Path, base: _TrustedRoot) -> bool:
+    if not _root_matches(base):
+        return False
     try:
         if os.name == "nt":
-            base_absolute = base.absolute()
-            path_absolute = path.absolute()
-            base_resolved = _canonical_windows_path(base_absolute, base_absolute.lstat())
-            candidate = _canonical_windows_path(path_absolute, path_absolute.lstat())
-            return candidate.parts[: len(base_resolved.parts)] == base_resolved.parts
-        base_resolved = base.resolve()
-        if _linked_component(path) or base_resolved != base.absolute():
+            candidate = _canonical_windows_path(path, path.lstat())
+            return candidate.parts[: len(base.canonical.parts)] == base.canonical.parts
+        if _linked_component(path):
             return False
-        path.resolve(strict=True).relative_to(base_resolved)
+        path.resolve(strict=True).relative_to(base.canonical)
     except (OSError, RuntimeError, ValueError):
         return False
     return True

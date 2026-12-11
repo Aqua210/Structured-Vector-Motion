@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,7 +23,8 @@ class AdmissionTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name)
+        self.root = Path(scratch.name) / "materials"
+        self.root.mkdir()
         self.image("source.png", [16, 128, 200, 255])
         self.image("gray.png", [16, 128, 200, 255])
         self.image("mask.png", [255, 255, 0, 0])
@@ -378,6 +380,124 @@ class AdmissionTests(unittest.TestCase):
             self.manifest["image"]["path"] = value
             self.assert_blocked("PATH_ESCAPE")
 
+    def pin_root(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        pinned = validation._pin_root(self.root, stack)
+        self.assertIsNotNone(pinned)
+        return pinned
+
+    def replace_root(self):
+        # Move each leaf back unchanged. A file-only identity check would still pass.
+        old = self.root.with_name("original")
+        before = self.root.stat()
+        source = (self.root / "source.png").stat()
+        self.root.rename(old)
+        self.root.mkdir()
+        for leaf in old.iterdir():
+            leaf.rename(self.root / leaf.name)
+        self.assertEqual(before.st_dev, self.root.stat().st_dev)
+        self.assertNotEqual(before.st_ino, self.root.stat().st_ino)
+        self.assertTrue(os.path.samestat(source, (self.root / "source.png").stat()))
+
+    def test_root_replaced_after_resolution_before_read(self):
+        read = validation._read_checked_bytes
+
+        def swap(path, *args):
+            if path.name == "source.png":
+                self.replace_root()
+            return read(path, *args)
+
+        with (
+            patch.object(validation, "_read_checked_bytes", side_effect=swap),
+            patch.object(
+                validation, "_read_bytes", side_effect=AssertionError("root changed before read")
+            ),
+        ):
+            self.assert_blocked("PATH_ESCAPE")
+
+    def test_root_replaced_after_read_before_decode(self):
+        read = validation._read_bytes
+
+        def swap(path, *args, **kwargs):
+            data = read(path, *args, **kwargs)
+            self.assertIsNotNone(data)
+            self.replace_root()
+            return data
+
+        with (
+            patch.object(validation, "_read_bytes", side_effect=swap),
+            patch.object(
+                validation,
+                "_decode_gray_bytes",
+                side_effect=AssertionError("root changed after read"),
+            ),
+        ):
+            self.assert_blocked("PATH_ESCAPE")
+
+    def test_root_replaced_between_image_and_derivatives(self):
+        image = validation._validate_image
+
+        def swap(*args):
+            decoded = image(*args)
+            self.assertIsNotNone(decoded)
+            self.replace_root()
+            return decoded
+
+        with patch.object(validation, "_validate_image", side_effect=swap):
+            self.assert_blocked("ROOT_CHANGED")
+
+    def test_external_root_replaced_before_visible_mask(self):
+        repo = self.root.with_name("repo")
+        repo.mkdir()
+        image = self.manifest["image"]
+        image.update(storage="external", path="external://source.png")
+        self.manifest["derived"].update(
+            gray8="external://gray.png", binary_mask="external://mask.png"
+        )
+        self.manifest["objects"][0].update(
+            visible_mask="external://mask.png", visible_mask_sha256=self.sha("mask.png")
+        )
+
+        def validate():
+            return validate_manifest(
+                self.manifest, root=repo, external_root=self.root, mode="fixture"
+            )
+
+        self.assertEqual(validate()["status"], "VERIFIED")
+        derived = validation._validate_derived
+
+        def swap(*args):
+            mask = derived(*args)
+            self.assertIsNotNone(mask)
+            self.replace_root()
+            return mask
+
+        with patch.object(validation, "_validate_derived", side_effect=swap):
+            result = validate()
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertIn("ROOT_CHANGED", [issue["code"] for issue in result["errors"]])
+
+    def test_simulated_volume_change_with_same_directory_id(self):
+        # Only the volume component of the native identity query is simulated.
+        query = validation._directory_identity
+        resolve = validation._resolve_inside
+
+        def changed_volume(handle):
+            volume, directory = query(handle)
+            return volume ^ 1, directory
+
+        def changed_at_resolution(*args):
+            with patch.object(validation, "_directory_identity", side_effect=changed_volume):
+                return resolve(*args)
+
+        with patch.object(validation, "_resolve_inside", side_effect=changed_at_resolution):
+            self.assert_blocked("ROOT_CHANGED")
+
+    def test_unavailable_root_identity_fails_closed(self):
+        with patch.object(validation, "_directory_identity", side_effect=OSError("unavailable")):
+            self.assert_blocked("ROOT_INVALID")
+
     def test_external_root_separation(self):
         nested = self.root / "nested"
         nested.mkdir()
@@ -414,7 +534,7 @@ class AdmissionTests(unittest.TestCase):
         else:
             link.symlink_to(target, target_is_directory=True)
         relative = f"{link.name}/image.png"
-        checked = validation._resolve_inside(self.root, relative, "PATH_ESCAPE")
+        checked = validation._resolve_inside(self.pin_root(), relative, "PATH_ESCAPE")
         self.assertEqual(checked.message, "linked or ambiguous path")
         self.manifest["image"]["path"] = relative
         self.assert_blocked("PATH_ESCAPE")
@@ -497,7 +617,7 @@ class AdmissionTests(unittest.TestCase):
 
     def test_file_identity_changed_since_resolution(self):
         path = self.root / "source.png"
-        checked = validation._resolve_inside(self.root, path.name, "PATH_ESCAPE")
+        checked = validation._resolve_inside(self.pin_root(), path.name, "PATH_ESCAPE")
         self.assertEqual(checked.status, "resolved", checked)
         self.assertIsNotNone(checked.info)
         self.assertEqual(validation._read_bytes(path, checked.info), path.read_bytes())

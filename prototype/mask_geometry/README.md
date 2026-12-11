@@ -63,6 +63,14 @@ material read with `AUTHORIZATION_NOT_REVIEWED`. Its machine validation can be
 exercised in fixture mode. A genuine approval needs an independent record
 binding the material and its intended use.
 
+Each fixture validation pins separate repository and external directory
+handles until all files have been checked. Resolution, reading and final
+validation compare the directory binding with its initial identity.
+Windows compares the full volume serial and 128-bit directory ID from
+FILE_ID_INFO. POSIX uses the pinned directory descriptor and device/inode
+pair for relative no-follow opens. A change or an unavailable identity
+blocks validation, even when the leaf files retain their original IDs.
+
 The reader rejects link components, reparse points, device names and ADS.
 POSIX opens each component relative to a directory descriptor with no-follow
 flags. Windows accepts ordinary local long paths and 8.3 aliases after
