@@ -3,10 +3,12 @@
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
@@ -136,6 +138,64 @@ class AdmissionTests(unittest.TestCase):
                 (self.root / "source.png").write_bytes(encoded.tobytes())
                 self.manifest["image"].update(sha256=self.sha("source.png"), color_space=color)
                 self.assert_blocked("IMAGE_FORMAT_MISMATCH")
+
+    def check_derived_encoding(self, record, field, code):
+        # Encode identical black/white pixels at every precision. Each pair of
+        # sub-byte samples occupies the high bits of one zero-padded scanline.
+        self.image("source.png", [0, 0, 255, 255])
+        self.manifest["image"]["sha256"] = self.sha("source.png")
+        self.image("gray.png", [0, 0, 255, 255])
+        self.manifest["derived"]["gray8_sha256"] = self.sha("gray.png")
+        if field == "visible_mask":
+            record[field] = "visible.png"
+        name = record[field]
+        path = self.root / name
+
+        def chunk(tag, data):
+            return (
+                struct.pack(">I", len(data))
+                + tag
+                + data
+                + struct.pack(">I", zlib.crc32(tag + data))
+            )
+
+        for depth, color in ((8, 0), (1, 0), (2, 0), (4, 0), (16, 0), (8, 2)):
+            with self.subTest(field=field, depth=depth, color=color):
+                header = struct.pack(">IIBBBBB", 2, 2, depth, color, 0, 0, 0)
+                bits = 2 * depth * (3 if color == 2 else 1)
+                width = (bits + 7) // 8
+                white = ((2**bits - 1) << (8 * width - bits)).to_bytes(width, "big")
+                rows = [bytes(width), white]
+                if field != "gray8":
+                    rows.reverse()
+                scanlines = b"".join(b"\x00" + row for row in rows)
+                path.write_bytes(
+                    b"\x89PNG\r\n\x1a\n"
+                    + chunk(b"IHDR", header)
+                    + chunk(b"IDAT", zlib.compress(scanlines))
+                    + chunk(b"IEND", b"")
+                )
+                record[field + "_sha256"] = self.sha(name)
+                with Image.open(path) as png:
+                    png.load()
+                result = self.validate()
+                if (depth, color) == (8, 0):
+                    self.assertEqual(result["status"], "VERIFIED", result)
+                else:
+                    self.assertEqual(result["status"], "BLOCKED", result)
+                    self.assertIn(code, [issue["code"] for issue in result["errors"]])
+                    self.assertFalse(any("SHA" in issue["code"] for issue in result["errors"]))
+
+    def test_gray8_encoded_png_profile(self):
+        self.check_derived_encoding(self.manifest["derived"], "gray8", "DERIVED_UNREADABLE")
+
+    def test_binary_mask_encoded_png_profile(self):
+        self.check_derived_encoding(self.manifest["derived"], "binary_mask", "BINARY_UNREADABLE")
+
+    def test_visible_mask_encoded_png_profile(self):
+        self.check_derived_encoding(
+            self.manifest["objects"][0], "visible_mask", "VISIBLE_UNREADABLE"
+        )
 
     def test_gray_pixels_must_agree_with_declared_source(self):
         self.image("gray.png", [15, 128, 200, 255])

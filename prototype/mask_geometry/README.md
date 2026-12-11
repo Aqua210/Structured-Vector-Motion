@@ -19,7 +19,10 @@ declarations are `color_space: "gray"` for L or `"rgb"` for RGB and
 `bit_depth: 8` per channel. They must match the encoded raster before
 grayscale conversion. The canonical gray pixels are OpenCV grayscale
 decode without orientation. Derived grayscale
-and masks are lossless single-channel 8-bit PNG. Gray must match the original
+and masks are lossless single-channel 8-bit PNG. Gray8, binary masks and
+visible masks all require PNG IHDR bit depth 8 and color type 0 before
+decoding. A decoder's conversion to an 8-bit array cannot establish the
+encoded bit depth. Gray must match the original
 decode pixel for pixel. Foreground is 255 for dark pixels `<= threshold`
 or light pixels `> threshold`; other pixels are 0. The prototype limits
 each read to 16 MiB and each raster to 4,000,000 pixels. Do not use this

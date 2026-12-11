@@ -1538,6 +1538,15 @@ def _decode_gray_bytes(
 ) -> Any | None:
     if not content or len(content) > MAX_INPUT_BYTES:
         return None
+    # Decoders may expand packed grayscale samples to uint8. Check the
+    # encoded PNG profile before either library converts the pixels.
+    if derived and (
+        len(content) < 33
+        or not content.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+        or content[24] != 8
+        or content[25] != 0
+    ):
+        return None
     try:
         with Image.open(
             io.BytesIO(content), formats=("PNG",) if derived else ("PNG", "JPEG")
