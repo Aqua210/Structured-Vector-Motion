@@ -408,6 +408,63 @@ function renderMotionInspector(panel, owned) {
   if (group) renderGroupTrackAuthoring(panel, group.id);
 }
 
+function renderOpacityAuthoring(panel, entityId) {
+  if (state.source) return;
+  const style = state.document.presentation?.styles?.find((item) => item.entity === entityId);
+  if (!style) return;
+  const track = tracks().find((item) =>
+    item.value_type === "number" && item.target.entity === entityId && item.target.property === "opacity");
+  const key = track?.keyframes.find((item) => item.tick === state.tick);
+  const operation = track ? (key ? "edit" : "add") : "create";
+  const preview = state.preview;
+  const matchingPreview = preview?.kind === "style-opacity" && preview.entity === entityId
+    && preview.operation === operation && (operation === "create" || preview.keyframe_tick === state.tick);
+
+  const form = element("form", "", "group-track-form");
+  form.dataset.opacityAuthoring = "";
+  const value = document.createElement("input");
+  value.type = "number";
+  value.min = "0";
+  value.max = "1";
+  value.step = "any";
+  value.required = true;
+  value.value = (matchingPreview ? preview.value : null)
+    ?? key?.value ?? (track ? state.motionValues[track.id] : style.opacity);
+  const label = element("label", track ? "不透明度值" : "不透明度首帧（Tick 0）");
+  label.append(value);
+  form.append(element("h3", "不透明度动画"), label);
+
+  const interpolation = document.createElement("select");
+  if (!track) {
+    for (const [kind, name] of Object.entries(interpolationNames)) {
+      interpolation.add(new Option(name, kind));
+    }
+    if (matchingPreview) interpolation.value = preview.interpolation;
+    const caption = element("label", "不透明度插值");
+    caption.append(interpolation);
+    form.append(caption);
+  }
+
+  const caption = {
+    create: "预览创建不透明度轨道",
+    add: "预览添加不透明度关键帧",
+    edit: "预览修改不透明度关键帧",
+  }[operation];
+  const submit = element("button", caption, "outline");
+  submit.type = "submit";
+  submit.disabled = operation === "add" && state.tick === 0;
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (submit.disabled || !value.reportValidity()) return;
+    const target = track ? { track: track.id } : { entity: entityId, interpolation: interpolation.value };
+    if (key) target.keyframe = key.id;
+    perform("preview-edit-opacity", { operation, ...target, value: value.valueAsNumber },
+      "已预览不透明度修改");
+  });
+  form.append(submit);
+  panel.append(form);
+}
+
 function renderInspector() {
   const panel = $("inspector");
   panel.replaceChildren();
@@ -423,6 +480,7 @@ function renderInspector() {
   }
   panel.append(element("h3", layer.name || layer.id));
   if (op) panel.append(element("p", shapeNames[op.type] || op.type, "op-type"));
+  renderOpacityAuthoring(panel, layer.id);
   const numeric = Object.entries(op?.parameters ?? {}).filter(([, value]) => typeof value === "number");
   if (!numeric.length) {
     panel.append(element("p", "此图层没有可编辑的数值参数。", "help"));
@@ -572,6 +630,9 @@ function renderProject() {
       const track = tracks().find((item) => item.id === preview.track);
       const label = preview.kind === "group-keyframe-add" ? "添加关键帧" : "修改关键帧";
       summary = `${label} · ${displayName(trackOwner(track))} · ${trackLabel(track)} · Tick ${preview.keyframe_tick} = ${preview.value}`;
+    } else if (preview.kind === "style-opacity") {
+      const label = { create: "建轨", add: "添加关键帧", edit: "修改关键帧" }[preview.operation];
+      summary = `${label} · ${displayName(preview.entity)} · 不透明度 · Tick ${preview.keyframe_tick} = ${preview.value}`;
     }
     $("preview-summary").textContent = summary;
   }

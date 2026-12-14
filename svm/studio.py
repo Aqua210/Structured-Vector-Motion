@@ -349,26 +349,35 @@ class Studio:
 
     def _preview_state(self, prepared: StudioPreparedEdit, tick: int) -> dict[str, Any]:
         preview = {"id": prepared.preview_id, "svg": self._render(prepared.scene(tick), self.box)}
-        if prepared.group_preview is not None:
-            return {**preview, **prepared.group_preview}
+        if prepared.preview_details is not None:
+            return {**preview, **prepared.preview_details}
         if prepared.contract is None:
             raise ValueError("无效的工作台预览")
         scope = prepared.contract.regeneration_scope[0]
         return {**preview, "track": scope.target, "keyframe": scope.parameter}
 
     def _show_preview(self, prepared: StudioPreparedEdit, tick: int) -> dict[str, Any]:
-        self._check_group_scale(prepared)
-        self._check_group_keyframe_reopen(prepared)
+        self._check_preview_safety(prepared)
         preview = self._preview_state(prepared, tick)
         scene = (
             self.session.studio_scene_for_edit(tick)
-            if prepared.is_group_keyframe_preview
+            if prepared.requires_isolated_projection
             else self.session.studio_scene(tick)
         )
         state = self._project(self.store.get_document(self.head), tick, scene, self.box)
         state["preview"] = preview
         self.session.set_studio_preview(prepared)
         return state
+
+    def _check_preview_safety(self, prepared: StudioPreparedEdit) -> None:
+        if prepared.is_style_opacity_preview:
+            opening_scene = prepared.scene(0)
+            self._render(
+                opening_scene, _opening_box(prepared.document, opening_scene, prepared.scene)
+            )
+            return
+        self._check_group_scale(prepared)
+        self._check_group_keyframe_reopen(prepared)
 
     def _check_group_scale(self, prepared: StudioPreparedEdit) -> None:
         tracks = {
@@ -392,7 +401,7 @@ class Studio:
         self._render(opening_scene, _opening_box(document, opening_scene, prepared.scene))
 
     def _check_group_keyframe_reopen(self, prepared: StudioPreparedEdit) -> None:
-        preview = prepared.group_preview
+        preview = prepared.preview_details
         if preview is None or not prepared.is_group_keyframe_preview:
             return
         document = prepared.document
@@ -414,8 +423,7 @@ class Studio:
 
         def project(candidate: StudioPreparedEdit) -> dict[str, Any]:
             nonlocal box
-            self._check_group_scale(candidate)
-            self._check_group_keyframe_reopen(candidate)
+            self._check_preview_safety(candidate)
             scene = candidate.scene(tick)
             if fit:
                 box = _fit(scene)
@@ -454,9 +462,15 @@ class Studio:
             active = self.session.studio_preview
 
             def project() -> dict[str, Any]:
+                if (
+                    active is not None
+                    and active.is_style_opacity_preview
+                    and payload.keys() - {"action", "revision", "preview", "tick"}
+                ):
+                    raise ValueError("取消不透明度预览时不能改写候选")
                 scene = (
                     self.session.studio_scene_for_edit(tick)
-                    if active is not None and active.is_group_keyframe_preview
+                    if active is not None and active.requires_isolated_projection
                     else self.session.studio_scene(tick)
                 )
                 return self._project(document, tick, scene, self.box)
@@ -465,7 +479,7 @@ class Studio:
                 state = self.session.clear_studio_preview(project, payload["preview"])
             else:
                 state = self.session.clear_studio_preview(project)
-            if active is None or active.group_preview is None:
+            if active is None or active.preview_details is None:
                 self.pending_segment = None
             return state
         if action in {"prepare-segment", "prepare-demo-segment"}:
@@ -503,14 +517,18 @@ class Studio:
                 payload["track"], payload["keyframe"], tick, payload["value"], ACTOR
             )
             return self._show_preview(prepared, tick)
+        if action == "preview-edit-opacity":
+            return self._preview_opacity(payload, tick)
         if action == "accept-preview":
             prepared = self.session.require_studio_preview(payload.get("preview"))
-            if prepared.is_group_keyframe_preview and payload.keys() - {
+            if prepared.requires_isolated_projection and payload.keys() - {
                 "action",
                 "revision",
                 "preview",
                 "tick",
             }:
+                if prepared.is_style_opacity_preview:
+                    raise ValueError("接受不透明度预览时不能改写候选")
                 raise ValueError("接受对象组关键帧预览时不能改写候选")
             return self._accept_edit(prepared, tick)
         if action == "recovery":
@@ -703,6 +721,26 @@ class Studio:
             ),
         )
         return self.session.prepare_studio_edit(proposal, contract)
+
+    def _preview_opacity(self, payload: dict[str, Any], tick: int) -> dict[str, Any]:
+        if self.comparing:
+            raise ValueError("受控视频对照模式不支持预览不透明度修改")
+        operation = payload.get("operation")
+        required = {"action", "revision", "operation"}
+        optional: set[str] = set()
+        if operation == "create":
+            required.add("entity")
+            optional.update(("tick", "value", "interpolation"))
+        elif operation == "add":
+            required.update(("track", "tick", "value"))
+        elif operation == "edit":
+            required.update(("track", "keyframe", "tick", "value"))
+        else:
+            raise ValueError("不透明度操作必须是 create、add 或 edit")
+        if not required <= payload.keys() <= required | optional:
+            raise ValueError("无效的不透明度预览字段")
+        prepared = self.session.prepare_style_opacity(operation, payload, tick, ACTOR)
+        return self._show_preview(prepared, tick)
 
     def _preview_group_track(self, payload: dict[str, Any], tick: int) -> dict[str, Any]:
         if self.comparing:
