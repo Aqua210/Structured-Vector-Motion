@@ -33,7 +33,7 @@ Demo 002 的 `entity:halo` 有 `track:halo-opacity`，用于补键、改值与�
 | ④ CI | `codex/r8-style-opacity-tests` | 夹具基线、独立 HTTP、真实 Edge、四格日志与实际 checkout。 |
 | ⑤ 审查 | `agent/review-r8-style-opacity` | 只读预审、同一候选独立验收与报告。 |
 
-签收前使用一个统一预览入口的方案。普通候选在服务端锁定实体、Track、Keyframe、
+策划已签收文档线 `9beef35c7dfc5a9bbe8e43b358fe3372a0dadabb` 的 §1–6。签收涵盖统一命令 `preview-edit-opacity`、三个 operation、`preview.kind=style-opacity` 与完整字段规则。原文 DRAFT 页首记录起草状态。 [R8 冻结契约](../technical/style-opacity-authoring-r8.md)普通候选在服务端锁定实体、Track、Keyframe、
 写入 tick 与规范化值，用新会话令牌标识每次成功发布。确认的 tick 仅用于取样。
 沿用普通 Proposal、`accept-preview` 和 `clear-preview`。旧 `track-keyframe` 对
 现有数值轨的直接改值是兼容入口。普通 Opacity UI 使用新流程，受控 Phase 1、分段、
@@ -77,9 +77,9 @@ A、B、C 各自验收。C R1-002 保持 DRAFT，G1 和 Phase 1 D1 分开。
 
 | 项目 | 证据 |
 | --- | --- |
-| 冻结契约 | 待文档线交稿和策划签收 |
-| 实践 | 等待冻结契约 |
-| 独立测试 | 夹具准备 |
+| 冻结契约 | `9beef35c7dfc5a9bbe8e43b358fe3372a0dadabb` §1–6 |
+| 实践 | 待实施提交 |
+| 独立测试 | 待测试提交 |
 | 集成候选 | 待组装 |
 | 独立审查 | 只读预审 |
 | 上游 main | 待候选门禁 |
