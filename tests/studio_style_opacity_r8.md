@@ -47,3 +47,41 @@ unittest and 7 Armor tests.
 
 R8 protocol, browser and final matrix results require the signed contract and
 exact integrated implementation candidate.
+
+## Signed R8 acceptance
+
+Frozen contract 9beef35c7dfc5a9bbe8e43b358fe3372a0dadabb, sections 1–6.
+Planning acceptance c7f6b8a7f22004e885674b2207b1a2ba0c1f3341.
+
+| Gate | Evidence |
+| --- | --- |
+| O1 | Atomic a-face Track and tick 0 key, base opacity default, 0/1, both modes, preserved timebase, static 24, Camera version and incompatible legacy upgrade |
+| O2 | Halo insertion, tick 0 and nonzero edits, locked confirmation, fixed opacity samples, same-sample insertion, deterministic ID collision handling |
+| O3 | Malformed requests, separate permission layers, expiry, strict token fields and rejection without writes |
+| O4 | Concurrent confirmation, cancel, replacement, Undo/Redo, reopen and fault injection at preview, acceptance and history navigation |
+| O5 | Real Edge accepted-only save and FINAL export before/after confirmation, fixed viewBox and byte-identical reopen. A Face uses a styled CreatePath working copy and non-unit base opacity. |
+| O6 | Legacy numeric opacity, Phase 1, independent segment token and existing R1/R5/R6/R7 and Golden discovery |
+
+    python -m unittest discover -s tests -p test_studio_style_opacity_r8.py -v
+
+Permission evidence uses normal public open for the set-keyframe-value deny.
+The real add-keyframe deny bypasses only public Schema during the fixture's
+open. A wildcard covers the not-yet-existing Track for the atomic first key.
+Set/add acceptance-denial setup temporarily overrides Policy only while
+obtaining a pending preview, and then restores real Policy for confirmation.
+The create-style-track test instead asserts the registered intent inside an
+injected refusal at svm.proposals.enforce_transaction_policies, separately
+for preview and acceptance.
+
+To replay Edge, use Node, installed Microsoft Edge and Playwright Core
+1.58.2. SVM_R8_PLAYWRIGHT can name a driver package installed outside the
+repository. Run from the candidate with SVM_R8_EXPECT_SHA set to its full
+SHA to require a clean tracked checkout:
+
+    node tests/studio_style_opacity_r8_edge.cjs
+
+SVM_R8_PYTHON and SVM_R8_REPO select the interpreter and checkout when
+testing from a second worktree. SVM_R8_ARTIFACTS selects the destination,
+with build/r8-edge as the default. report.json records actual revisions,
+browser version, operations, viewBox, samples and digests. Retain the
+downloads, working copy and screenshots adjacent to the report.
