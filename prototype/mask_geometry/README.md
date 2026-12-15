@@ -86,3 +86,7 @@ remain a deployment responsibility. Hard links, hostile mounts, a writable
 parent or an attacker controlling the host fall outside this threat model.
 The limits apply per file and per raster. A service processing arbitrary input
 would also need operation-wide resource limits and process isolation.
+
+### R5 local synthetic experiment
+
+The test-only decision harness binds an independently supplied synthetic decision to the exact fixture manifest bytes (including asset roles and digests), purpose, candidate and environment. Only the generated-fixture suite imports it. The CLI and admission path have no grant provider. A synthetic approval can start fixture machine checks only. Each material digest is checked on the bounded read snapshot before decoding; a mismatch ends the material walk.

@@ -17,7 +17,7 @@ import os
 import re
 import stat
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any, TypeGuard
@@ -64,6 +64,18 @@ FIELDS = {
     ),
     "frames": "frame_index tick",
 }
+
+
+class _MaterialIntegrityFailure(Exception):
+    """Stop the material walk immediately; the structured error is already recorded."""
+
+
+def _verify_snapshot(
+    content: bytes, expected: Any, errors: list[dict[str, str]], code: str, field: str
+) -> None:
+    if _content_sha(content) != expected:
+        _error(errors, code, field, "material bytes do not match the declared digest")
+        raise _MaterialIntegrityFailure
 
 
 def _check_fields(
@@ -145,7 +157,7 @@ def validate_manifest(
             "authorization",
             "independent approval required before reading material",
         )
-    with ExitStack() as stack:
+    with ExitStack() as stack, suppress(_MaterialIntegrityFailure):
         repo = None
         external = None
         if not errors:
@@ -451,8 +463,7 @@ def _validate_image(
     )
     if content is None:
         return None
-    if _sha(image.get("sha256")) and _content_sha(content) != image["sha256"]:
-        _error(errors, "IMAGE_SHA_MISMATCH", "image.sha256", "image bytes do not match")
+    _verify_snapshot(content, image.get("sha256"), errors, "IMAGE_SHA_MISMATCH", "image.sha256")
     try:
         decoded = _decode_gray_bytes(content, source_color_space=color_space)
     except _SourceFormatMismatch as error:
@@ -536,6 +547,13 @@ def _validate_derived(
                 gray_path, base, errors, "derived.gray8", "DERIVED_UNREADABLE", gray_resolution.info
             )
             if gray_bytes is not None:
+                _verify_snapshot(
+                    gray_bytes,
+                    derived.get("gray8_sha256"),
+                    errors,
+                    "GRAY_SHA_MISMATCH",
+                    "derived.gray8_sha256",
+                )
                 gray_image = _decode_gray_bytes(gray_bytes, derived=True)
                 if gray_image is None:
                     _error(
@@ -553,13 +571,6 @@ def _validate_derived(
                         "GRAY_DIMENSIONS",
                         "derived.gray8",
                         "gray8 dimensions do not match image",
-                    )
-                if (
-                    _sha(derived.get("gray8_sha256"))
-                    and _content_sha(gray_bytes) != derived["gray8_sha256"]
-                ):
-                    _error(
-                        errors, "GRAY_SHA_MISMATCH", "derived.gray8_sha256", "bytes do not match"
                     )
     binary_resolution = _resolve_path(derived.get("binary_mask"), root, external_root, storage)
     if binary_resolution.status == "invalid":
@@ -610,6 +621,13 @@ def _validate_derived(
     )
     if binary_bytes is None:
         return None
+    _verify_snapshot(
+        binary_bytes,
+        derived.get("binary_mask_sha256"),
+        errors,
+        "BINARY_SHA_MISMATCH",
+        "derived.binary_mask_sha256",
+    )
     binary = _decode_gray_bytes(binary_bytes, derived=True)
     if binary is None:
         _error(
@@ -622,11 +640,6 @@ def _validate_derived(
         _error(
             errors, "BINARY_DIMENSIONS", "derived.binary_mask", "mask dimensions do not match image"
         )
-    if _sha(derived.get("binary_mask_sha256")):
-        if _content_sha(binary_bytes) != derived["binary_mask_sha256"]:
-            _error(
-                errors, "BINARY_SHA_MISMATCH", "derived.binary_mask_sha256", "bytes do not match"
-            )
     _, np = mg._opencv()
     if image is not None and gray_image is not None and not np.array_equal(gray_image, image[2]):
         _error(errors, "GRAY_DERIVATION", "derived.gray8", "does not match decoded original pixels")
@@ -870,14 +883,13 @@ def _validate_objects(
         )
         if visible_bytes is None:
             continue
-        if _content_sha(visible_bytes) != obj["visible_mask_sha256"]:
-            _error(
-                errors,
-                "VISIBLE_SHA_MISMATCH",
-                f"{base}.visible_mask_sha256",
-                "visible mask bytes do not match",
-            )
-            continue
+        _verify_snapshot(
+            visible_bytes,
+            obj.get("visible_mask_sha256"),
+            errors,
+            "VISIBLE_SHA_MISMATCH",
+            f"{base}.visible_mask_sha256",
+        )
         visible = _decode_gray_bytes(visible_bytes, derived=True)
         if visible is None:
             _error(
@@ -1056,13 +1068,13 @@ def _validate_completion_source(
     )
     if content is None:
         return
-    if _sha(obj.get("completion_sha256")) and _content_sha(content) != obj["completion_sha256"]:
-        _error(
-            errors,
-            "COMPLETION_SOURCE_SHA_MISMATCH",
-            f"{base}.completion_sha256",
-            "completion evidence bytes do not match",
-        )
+    _verify_snapshot(
+        content,
+        obj.get("completion_sha256"),
+        errors,
+        "COMPLETION_SOURCE_SHA_MISMATCH",
+        f"{base}.completion_sha256",
+    )
 
 
 def _validate_frames(manifest: dict[str, Any], errors: list[dict[str, str]]) -> None:
