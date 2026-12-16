@@ -33,7 +33,7 @@ Demo 002 的 `entity:halo` 有 `track:halo-opacity`，用于补键、改值与�
 | ④ CI | `codex/r8-style-opacity-tests` | 夹具基线、独立 HTTP、真实 Edge、四格日志与实际 checkout。 |
 | ⑤ 审查 | `agent/review-r8-style-opacity` | 只读预审、同一候选独立验收与报告。 |
 
-策划已签收文档线 `9beef35c7dfc5a9bbe8e43b358fe3372a0dadabb` 的 §1–6。签收涵盖统一命令 `preview-edit-opacity`、三个 operation、`preview.kind=style-opacity` 与完整字段规则。原文 DRAFT 页首记录起草状态。 [R8 冻结契约](../technical/style-opacity-authoring-r8.md)普通候选在服务端锁定实体、Track、Keyframe、
+策划已签收文档线 `9beef35c7dfc5a9bbe8e43b358fe3372a0dadabb` 的 §1–6。签收涵盖统一命令 `preview-edit-opacity`、三个 operation、`preview.kind=style-opacity` 与完整字段规则。原文 DRAFT 页首记录起草状态。 [R8 冻结契约](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/9beef35c7dfc5a9bbe8e43b358fe3372a0dadabb/docs/technical/style-opacity-authoring-r8.md)普通候选在服务端锁定实体、Track、Keyframe、
 写入 tick 与规范化值，用新会话令牌标识每次成功发布。确认的 tick 仅用于取样。
 沿用普通 Proposal、`accept-preview` 和 `clear-preview`。旧 `track-keyframe` 对
 现有数值轨的直接改值是兼容入口。普通 Opacity UI 使用新流程，受控 Phase 1、分段、
@@ -80,12 +80,25 @@ A、B、C 各自验收。C R1-002 保持 DRAFT，G1 和 Phase 1 D1 分开。
 | 冻结契约 | `9beef35c7dfc5a9bbe8e43b358fe3372a0dadabb` §1–6 |
 | 实践 | `36eb43a8b00d127cdf377f20d748878f2bdfb0cf` |
 | 独立测试 | 夹具 `8c97bcfa5879cbb53b43b6f04a6a3d586fbd5048` · 测试 `d41ab057817f57decdcffe736b6e7b3187ed00ae` |
-| 集成候选 | 待组装 |
-| 独立审查 | 只读预审 |
-| 上游 main | 待候选门禁 |
+| 集成候选 | `88443f930ff69a0b5c578c0bdd543238e7662dd9` · [四格 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/49283490826) |
+| 独立审查 | `c8d4910d32902edc6b7a1df5328cfe12434bd18c` · PASS · [审查报告](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/c8d4910d32902edc6b7a1df5328cfe12434bd18c/docs/reviews/r8-style-opacity-88443f9.md) |
+| 上游 main | 发布基线 `5103840f3ef6ee7aa6f474a77865576bdb98ccae` · [策划分支发布复核](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/agent/planning-r8-style-opacity/docs/planning/style-opacity-r8.md) |
 
 实践提交的策划复测覆盖原版 Demo 002 的三类操作，以及把 a-face 作为静态
 CreatePath 且基础 opacity 为 0.65 的真实 Edge 用例。halo 在 tick 12 以当前
 采样值 0.55 补键后，tick 6 和 18 的 ease-in-out 样本分别为 0.425 和 0.675。
 两套复测均核对原键/目标不随播放头移动以及固定取景重开。正式验收以整合候选
 SHA 为准。
+
+## 候选签收与发布复验
+
+`88443f930ff69a0b5c578c0bdd543238e7662dd9` 的四格 Actions 均实际检出此候选，各
+通过 611 项 unittest、7 项 Armor 及格式、类型和 CLI/Golden 检查。独立 CI 的
+14 项 HTTP 和 Edge 均通过。独立审查签收 O1–O6，复跑 88 项专项及两项附加 HTTP。
+Edge 在 Demo 002 派生工程验证带 Style 的 CreatePath 建轨、halo 补键和改值，
+完成 22 个界面操作及 9 组下载。8 对固定取景 FINAL SVG 在重开前后逐字节一致。
+[候选四格](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/49283490826) · [独立签收](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/c8d4910d32902edc6b7a1df5328cfe12434bd18c/docs/reviews/r8-style-opacity-88443f9.md)
+
+签收后重新拉取上游 `main`，确认发布基线一致。专用本地 `main` 快进到已签收
+候选，并汇入本文的签收记录。发布前对该提交重跑完整的本地检查和 Edge，发布后以
+远端 SHA 与同提交的 main CI 复核。
