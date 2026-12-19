@@ -5,7 +5,7 @@ import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from .anchored_regeneration import (
@@ -23,6 +23,7 @@ from .motion import (
     MotionRevisionDelta,
     _group_transform_property,
     canonical_motion_number,
+    canonical_track_value,
 )
 from .operations import get_operation_registry
 from .proposal_generators import AnchoredProposalProvider, DeterministicProposalProvider
@@ -103,8 +104,14 @@ class StudioPreparedEdit:
         return self.preview_details is not None and self.preview_details["kind"] == "style-opacity"
 
     @property
+    def is_style_preview(self) -> bool:
+        return self.is_style_opacity_preview or (
+            self.preview_details is not None and self.preview_details["kind"] == "style-fill"
+        )
+
+    @property
     def requires_isolated_projection(self) -> bool:
-        return self.is_group_keyframe_preview or self.is_style_opacity_preview
+        return self.is_group_keyframe_preview or self.is_style_preview
 
     @property
     def document(self) -> dict[str, Any]:
@@ -238,66 +245,86 @@ class DocumentEditorSession:
     def prepare_style_opacity(
         self, operation: str, payload: dict[str, Any], tick: int, actor: GeneratorProvenance
     ) -> StudioPreparedEdit:
+        return self.prepare_style_edit("opacity", operation, payload, tick, actor)
+
+    def prepare_style_edit(
+        self,
+        property_name: Literal["opacity", "fill"],
+        operation: str,
+        payload: dict[str, Any],
+        tick: int,
+        actor: GeneratorProvenance,
+    ) -> StudioPreparedEdit:
         document = self.document
         animation = document["animation"]
+        value_type = "color" if property_name == "fill" else "number"
+        default_interpolation = "hold" if property_name == "fill" else "linear"
+        interpolations = {"hold"} if property_name == "fill" else SUPPORTED_INTERPOLATIONS
         create = None
         track = None
         if operation == "create":
             entity = payload["entity"]
             if not isinstance(entity, str) or not entity:
-                raise DocumentError("Opacity creation requires an Entity ID")
-            interpolation = payload.get("interpolation", "linear")
-            if not isinstance(interpolation, str) or interpolation not in SUPPORTED_INTERPOLATIONS:
-                raise DocumentError("Unsupported opacity Track interpolation")
+                raise DocumentError("Style creation requires an Entity ID")
+            interpolation = payload.get("interpolation", default_interpolation)
+            if not isinstance(interpolation, str) or interpolation not in interpolations:
+                raise DocumentError(f"Unsupported {property_name} Track interpolation")
         else:
             track_id = payload["track"]
             if not isinstance(track_id, str) or not track_id:
-                raise DocumentError("Opacity authoring requires a Track ID")
+                raise DocumentError("Style authoring requires a Track ID")
             track = self._track(document, track_id)
             target = track["target"]
             entity = target.get("entity")
-            if track["value_type"] != "number" or target.get("property") != "opacity":
-                raise DocumentError("Opacity authoring requires an existing numeric opacity Track")
             interpolation = track.get("interpolation", "linear")
+            if (
+                track["value_type"] != value_type
+                or target.get("property") != property_name
+                or interpolation not in interpolations
+            ):
+                raise DocumentError(f"Style authoring requires an existing {property_name} Track")
 
         styles = document.get("presentation", {}).get("styles", [])
         style = next((item for item in styles if item["entity"] == entity), None)
         if style is None:
-            raise DocumentError("Opacity authoring requires an existing Entity Style")
-        value = payload.get("value", style["opacity"])
-        if type(value) not in {int, float}:
-            raise DocumentError("Opacity Keyframe value must be a finite number")
-        try:
-            value = canonical_motion_number(value)
-        except OverflowError as exc:
-            raise DocumentError("Opacity Keyframe value must be a finite number") from exc
-        if not 0 <= value <= 1:
-            raise DocumentError("Opacity Keyframe value must be in [0, 1]")
+            raise DocumentError("Style authoring requires an existing Entity Style")
+        value = payload.get("value", style[property_name])
+        if property_name == "fill":
+            value = canonical_track_value({"value_type": value_type}, value)
+        else:
+            if type(value) not in {int, float}:
+                raise DocumentError("Opacity Keyframe value must be a finite number")
+            try:
+                value = canonical_motion_number(value)
+            except OverflowError as exc:
+                raise DocumentError("Opacity Keyframe value must be a finite number") from exc
+            if not 0 <= value <= 1:
+                raise DocumentError("Opacity Keyframe value must be in [0, 1]")
 
         if track is None:
-            target = {"entity": entity, "property": "opacity"}
+            target = {"entity": entity, "property": property_name}
             tracks = animation["content"]
             if any(item["target"] == target for item in tracks):
-                raise DocumentError("The Entity already has an opacity Track")
+                raise DocumentError(f"The Entity already has a {property_name} Track")
             target_digest = hashlib.sha256(
                 canonical_bytes((document["document_id"], target))
             ).hexdigest()
             track_id = self._unused_identity(
-                f"track:studio-opacity-{target_digest}", {item["id"] for item in tracks}
+                f"track:studio-{property_name}-{target_digest}", {item["id"] for item in tracks}
             )
             keyframe_tick = 0
             keyframe_id = self._keyframe_identity(track_id, keyframe_tick)
             timebase = animation.get("timebase")
             ticks_per_second = 24 if timebase is None else timebase["ticks_per_second"]
             create = CreateStyleTrackChange(
-                track_id, entity, "opacity", ticks_per_second, interpolation
+                track_id, entity, property_name, ticks_per_second, interpolation
             )
         else:
             track_id = track["id"]
             keyframe_tick = tick
             if operation == "add":
                 if tick <= 0 or any(frame["tick"] == tick for frame in track["keyframes"]):
-                    raise DocumentError("Opacity insertion requires an unoccupied positive tick")
+                    raise DocumentError("Style insertion requires an unoccupied positive tick")
                 keyframe_id = self._unused_identity(
                     self._keyframe_identity(track_id, tick),
                     {frame["id"] for frame in track["keyframes"]},
@@ -305,15 +332,13 @@ class DocumentEditorSession:
             else:
                 keyframe_id = payload["keyframe"]
                 if not isinstance(keyframe_id, str) or not keyframe_id:
-                    raise DocumentError("Opacity editing requires a Keyframe ID")
+                    raise DocumentError("Style editing requires a Keyframe ID")
                 key = next(
                     (frame for frame in track["keyframes"] if frame["id"] == keyframe_id), None
                 )
                 if key is None or key["tick"] != tick:
-                    raise DocumentError(
-                        "The Keyframe ID and tick must match an existing opacity key"
-                    )
-                if canonical_motion_number(key["value"]) == value:
+                    raise DocumentError("The Keyframe ID and tick must match an existing Style key")
+                if canonical_track_value(track, key["value"]) == value:
                     raise DocumentError("SetKeyframeValueChange must change the canonical value")
 
         keyframe_change = (
@@ -329,18 +354,20 @@ class DocumentEditorSession:
             )
         ).hexdigest()
         proposal = Proposal(
-            f"proposal:studio-opacity:{identity}",
+            f"proposal:studio-{property_name}:{identity}",
             head,
             actor,
             Transaction(
-                f"transaction:studio-opacity:{identity}", changes, "Studio opacity authoring"
+                f"transaction:studio-{property_name}:{identity}",
+                changes,
+                f"Studio {property_name} authoring",
             ),
         )
         return replace(
             self.prepare_studio_edit(proposal),
             preview_id=f"preview:studio:{uuid4().hex}",
             preview_details={
-                "kind": "style-opacity",
+                "kind": f"style-{property_name}",
                 "operation": operation,
                 "entity": entity,
                 "track": track_id,
@@ -619,8 +646,8 @@ class DocumentEditorSession:
         if preview_id is not _OMITTED:
             self.require_studio_preview(preview_id)
         elif self.studio_preview is not None and self.studio_preview.preview_details is not None:
-            if self.studio_preview.is_style_opacity_preview:
-                raise DocumentError("取消不透明度预览需要预览标识")
+            if self.studio_preview.is_style_preview:
+                raise DocumentError("取消样式预览需要预览标识")
             raise DocumentError("取消对象组运动预览需要预览标识")
         response = project()
         self.studio_preview = None
