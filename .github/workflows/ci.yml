@@ -1,113 +1,94 @@
-name: CI
-
+name: C7 R1 frozen candidate
 on:
   push:
-  pull_request:
-
+    branches: [codex/c7-r1-ci-93d5f8f]
 permissions:
   contents: read
-
 jobs:
-  quality:
-    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+  c7:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.11", "3.12"]
-
+        python: ['3.11', '3.12']
+        include:
+          - python: '3.11'
+            numpy: '2.4.6'
+            av: '18.1.1'
+          - python: '3.12'
+            numpy: '2.5.5'
+            av: '19.0.2'
+    env:
+      PYTHONUTF8: '1'
+      FROZEN: 93d5f8f323888394a3673ad32406f8ce15c26305
+      BASE_SHA: 2fc3ff34720ffdf53eb609a0cc57f95836dca348
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
         with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-
-      - name: Install project and development tools
-        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev,geometry,svg,trace,analysis]"
-
-      - name: Check formatting
-        run: python -m ruff format --check .
-
-      - name: Lint
-        run: python -m ruff check .
-
-      - name: Type check
-        run: python -m pyright
-
-      - name: Run tests
-        run: python -m unittest discover -s tests -v
-
-      - name: Run Armor validation research tests
-        run: python -m unittest -v research.studio-motion-reconstruction.test_armor_validation
-
-      - name: Smoke-test installed CLI
-        run: svm validate examples/001-head-basic.svm.json
-
-      - name: Validate styled showcase
-        run: svm validate examples/004-styled-character.svm.json
-
-      - name: Validate SVG import golden
-        run: svm validate examples/imported/006-imported-source.svm.json
-
-      - name: Smoke-test Geometry Backend
-        run: >
-          svm render-svg examples/007-boolean-geometry.svm.json
-          --geometry-backend shapely --output boolean-ci.svg
-          --view-box 0 0 180 140
-
-      - name: Smoke-test Golden D
-        run: >
-          svm render-svg examples/008-golden-d.svm.json
-          --geometry-backend shapely --output golden-d-ci.svg
-          --view-box 0 0 140 115
-
-      - name: Smoke-test Golden E
-        run: >
-          svm render-svg examples/imported/009-bitmap-trace.svm.json
-          --geometry-backend shapely --output golden-e-ci.svg
-          --view-box 0 0 96 80
-
-      - name: Smoke-test Golden F
-        run: >
-          svm render-svg examples/imported/010-structured-trace.svm.json
-          --geometry-backend shapely --output golden-f-ci.svg
-          --view-box 0 0 120 90
-
-      - name: Smoke-test Golden G
-        run: >
-          svm render-svg examples/imported/011-reconciled-trace.svm.json
-          --geometry-backend shapely --output golden-g-ci.svg
-          --view-box 0 0 120 90
-
-      - name: Validate Golden H
-        run: svm validate examples/imported/012-opencv-analysis.svm.json
-
-      - name: Smoke-test OpenCV Analysis
-        run: >
-          svm analyze-bitmap examples/005-empty-canvas.svm.json
-          examples/assets/006-opencv-analysis-source.png --threshold 128
-
-      - name: Validate Golden I
-        run: svm validate examples/imported/013-component-promotion.svm.json
-
-      - name: Smoke-test Component Promotion
-        run: >
-          svm promote-components examples/imported/012-opencv-analysis.svm.json
-          examples/derived/012-opencv-analysis/component-analysis.json
-          --candidate candidate:component-0001
-          --candidate candidate:component-0002
-
-      - name: Validate Golden J
-        run: svm validate examples/imported/015-structural-relations.svm.json
-
-      - name: Smoke-test Structural Relations preview
-        run: >
-          svm promote-components examples/imported/014-contained-analysis.svm.json
-          examples/derived/014-contained-analysis/component-analysis.json
-          --candidate candidate:component-0001
-          --candidate candidate:component-0002
+          path: harness
+          persist-credentials: false
+          sparse-checkout: .ci-c7
+      - uses: actions/checkout@v4
+        with:
+          path: frozen
+          ref: ${{ env.FROZEN }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Bind and install
+        working-directory: frozen
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../evidence
+          git log -1 --format='%H %P %T' | tee ../evidence/git.log
+          test "$(git rev-parse HEAD)" = "$FROZEN"
+          test "$(git log -1 --format=%P)" = "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD^{tree})" = "bf296aa40e0624db0a3ae9d190e91d2af441f8f8"
+          python -m pip install --upgrade pip 2>&1 | tee ../evidence/pip.log
+          python -m pip install -e '.[dev,geometry,svg,trace,analysis]' numpy==${{ matrix.numpy }} av==${{ matrix.av }} imageio-ffmpeg==0.8.2 2>&1 | tee ../evidence/install.log
+      - name: Execute upstream steps and require C7 media tests
+        shell: bash
+        working-directory: frozen
+        run: |
+          set -euo pipefail
+          python -B ../harness/.ci-c7/ci-run.py ../evidence 2>&1 | tee ../evidence/runner.log
+      - name: Reproduce review and decode
+        shell: bash
+        working-directory: frozen
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          python -B ../harness/.ci-c7/cases.py ../evidence/cases 2>&1 | tee ../evidence/cases.log
+          python -B ../harness/.ci-c7/decode.py ../evidence/cases 2>&1 | tee ../evidence/decode.log
+          python -B ../harness/.ci-c7/frame-order.py ../evidence/cases 2>&1 | tee ../evidence/frame-order.log
+          git diff --exit-code HEAD
+          git status --short | tee ../evidence/status.log
+      - name: Print actual versions, evidence and raw test logs
+        if: always()
+        shell: bash
+        run: |
+          if [ -f evidence/environment.json ]; then cat evidence/environment.json; echo; fi
+          for f in evidence/[0-9][0-9].log; do
+            if [ -f "$f" ]; then cat "$f"; fi
+          done
+          if [ -f evidence/cases/evidence.json ]; then
+            python - <<'PY'
+          import json
+          with open('evidence/cases/evidence.json') as f:
+              data = json.load(f)
+          print('Fixture count', data['files'], 'SHA', data['sha'])
+          for tag, case in data['scenarios'].items():
+              print('Measured', tag, {key:(len(v['pts']), v['max_mae'], v['psnr'], v['file_sha256']) for key,v in case['videos'].items()})
+          PY
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c7-r1-${{ matrix.os }}-${{ matrix.python }}
+          path: evidence/
+          if-no-files-found: error
