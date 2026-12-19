@@ -63,9 +63,19 @@ G1 与 Phase 1 D1 分开。Camera、移动或删除关键帧、连续颜色插�
 
 | 项目 | 证据 |
 | --- | --- |
-| 冻结契约 | 待文档交稿与签收 |
-| 实践 | 待实施 |
-| 独立测试 | 夹具准备 |
+| 冻结契约 | `ce1961cf054a0efd2ad43eae04de6a27230ad89d` §1–7 |
+| 实践 | 已派工，待提交 |
+| 独立测试 | 已派工，待提交 |
 | 集成候选 | 待组装 |
 | 独立审查 | 只读预审 |
 | 上游 main | 待门禁 |
+
+## 契约签收
+
+策划正式签收文档线 `ce1961cf054a0efd2ad43eae04de6a27230ad89d` 的 §1–7，
+统一动作 `preview-edit-fill`、operation=create/add/edit、候选 kind=style-fill，
+hold、新令牌及三层权限边界。原文 DRAFT 记录起草状态，以此完整 SHA 的策划签收为准。
+[冻结契约](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/ce1961cf054a0efd2ad43eae04de6a27230ad89d/docs/technical/style-fill-authoring-r9.md)
+
+预审确认 Core 会保留合法 HEX 的字母大小写和 alpha，完全相同的字符串才是同值改值。
+Inspector 应支持三种颜色格式的完整往返。
