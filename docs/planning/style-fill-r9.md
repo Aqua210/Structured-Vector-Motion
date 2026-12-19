@@ -1,0 +1,71 @@
+# SVM R9 · Studio Fill 离散颜色动画
+
+## 基线与范围
+
+上游 main 与派工基线均为 `2fc3ff34720ffdf53eb609a0cc57f95836dca348`。R8 发布 CI #316
+四格作业均实际检出该 SHA，每格 611 项 unittest 和 7 项 Armor 通过。R8 Halo
+时间轴补充记录 `ce8878ebef4871920237afe4a0f1f3ae864e3d8b` 和独立审查
+`c8d4910d32902edc6b7a1df5328cfe12434bd18c` 已核对。
+[R8 发布 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/49772461833) · [R8 时间轴补充](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/ce8878ebef4871920237afe4a0f1f3ae864e3d8b/docs/planning/style-opacity-r8.md) · [R8 独立审查](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/c8d4910d32902edc6b7a1df5328cfe12434bd18c/docs/reviews/r8-style-opacity-88443f9.md)
+
+Motion 动画编辑为第一优先级。普通 Studio 中为已有 presentation.styles 记录的 Entity
+创作 fill Track。建轨和 tick 0 首键共用一笔 Transaction，使用已登记的
+CreateStyleTrackChange 和 AddKeyframeChange。补键、改值分别用 AddKeyframeChange、
+SetKeyframeValueChange。接受产生单个子 Revision。颜色接受精确字符串 `none`、
+六位 HEX 与八位 HEX，沿用 Core 的大小写保留及 hold 离散取样。
+[Spec 33](../../spec/33-style-opacity-motion.md) · [R8 契约](../technical/style-opacity-authoring-r8.md) · [Studio 路线](motion-studio-next-slice.md)
+
+Demo 002 的 entity:a-face 基础 fill 是 `#FFF0D6`，用于建轨。track:a-body-fill
+已有 tick 0、48、96、144、168，用于在 tick 24 等空位补键、已有键改值及分段保持。
+既有填色、stroke、opacity、构造和几何身份由文档差异和 FINAL 取样验证。
+[Demo 002](../../demo/002-style-rhythm/scene.svm.json)
+
+## 五线交接
+
+| 线 | 分支 | 交付 |
+| --- | --- | --- |
+| ① 策划 | `agent/planning-r9-style-fill`、`codex/r9-style-fill-integration` | 签收、整合、发布及台账。 |
+| ② 文档 | `agent/docs-r9-style-fill-contract` | 统一命令、状态、权限与验收契约。 |
+| ③ 实践 | `codex/r9-style-fill` | Studio Session、HTTP、Inspector 及时间轴交互。 |
+| ④ CI | `codex/r9-style-fill-tests` | 夹具、独立 HTTP、Edge、四格日志。 |
+| ⑤ 审查 | `agent/review-r9-style-fill` | 只读预审和同候选独立报告。 |
+
+以 R8 共享 Session、普通 Proposal、会话锁、独立候选 Runtime 及先准备后发布的流程为依赖。
+以签收契约明确统一请求、服务端生成的稳定 ID、新候选令牌、确认/取消及旧入口兼容。
+正常 Schema 的 set_keyframe_value deny、Core-only add_keyframe deny、create_style_track
+的已登记 intent 和注入拒绝证据沿用 R8 的实际验证范围。
+[Change Authority](../../svm/change_authority.py) · [Policy](../../svm/policies.py)
+
+## F1–F6 验收
+
+| 编号 | 要求 |
+| --- | --- |
+| F1 | a-face 建轨与 tick 0 首键原子提交，默认基础 fill，颜色合法，支持 hold、既有 timebase 与静态默认 24，Core 版本升级规则。重复轨与缺 Style 原子拒绝。 |
+| F2 | a-body-fill 在非零空位补键及已有键改值，含 tick 0。验证 none、6/8 位 HEX、大小写、关键帧前后边界及末键保持。确认播放头可移到其它 tick。轨道及既有键身份、其它 Style 与构造保持。 |
+| F3 | 400/403/409、同值改值、重复 tick、旧令牌、字段、三层权限与复核。 |
+| F4 | 取消、替换、过期、并发接受、Undo/Redo、重开及渲染或响应失败后的原态与重试。 |
+| F5 | 真实 Edge 时间轴和 Inspector 操作，带 Style 的路径图层也可到达。预览期已接受工程下载和 FINAL 导出、接受后保存重开及固定 viewBox 的颜色/字节取样。 |
+| F6 | R8 opacity、Group、Phase 1、独立片段、旧数值入口与 Golden 回归。 |
+
+签收完整契约 SHA 后发给实践与 CI。整合提交就绪后，同一完整 SHA 交 CI 与审查。
+四格 Actions、真实 Edge 和独立审查均通过后刷新上游 main 并比较差异，干净本地
+main 汇入候选后复验。上游变动时先同步并重验。发布经正常非强制推送，核对远端
+SHA、main CI 与工作区状态。
+
+## 并行事项
+
+A 线 #16/#17/#19/#20/#21 按自身门禁管理。B 线 #22 为 R3 重现再绑定，单独验收。
+#14 治理讨论以入库的 #18 说明为现行依据。A、B、C 各自验收，C R1-002 继续 DRAFT，
+G1 与 Phase 1 D1 分开。Camera、移动或删除关键帧、连续颜色插值在后续切片。
+[#22](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/22) · [#21](https://github.com/Gay-wushuang/Structured-Vector-Motion/pull/21) · [C 派工](video-repair-v0-dispatch.md)
+
+## SHA 台账
+
+| 项目 | 证据 |
+| --- | --- |
+| 冻结契约 | 待文档交稿与签收 |
+| 实践 | 待实施 |
+| 独立测试 | 夹具准备 |
+| 集成候选 | 待组装 |
+| 独立审查 | 只读预审 |
+| 上游 main | 待门禁 |
