@@ -52,7 +52,10 @@ def parse_evidence(data: bytes) -> Any:
 
 
 def read_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return parse_evidence(path.read_bytes())
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f"{path.name}: invalid JSON: {error}") from error
 
 
 def write_json(path: Path, content: Any) -> None:

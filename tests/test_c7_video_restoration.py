@@ -8,10 +8,12 @@ Tracks into repair.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import shutil
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from fractions import Fraction
 from pathlib import Path
 
@@ -19,6 +21,7 @@ import numpy as np
 from PIL import Image
 
 from prototype.video_restoration import sequence
+from prototype.video_restoration.c7.__main__ import main
 from prototype.video_restoration.c7.config import load_config, parse_config
 from prototype.video_restoration.c7.donors import repair_frames
 from prototype.video_restoration.c7.fixture import (
@@ -33,8 +36,8 @@ from prototype.video_restoration.c7.hints import (
     MotionHintPlan,
     load_motion_hint,
 )
-from prototype.video_restoration.c7.media7 import Media7Error, _verify_video
-from prototype.video_restoration.c7.pipeline import RunError, run_pipeline
+from prototype.video_restoration.c7.media7 import Media7Error, _check_quality, _verify_video
+from prototype.video_restoration.c7.pipeline import RunError, load_input_bundle, run_pipeline
 from prototype.video_restoration.c7.regions import (
     AuthorizationError,
     authorize,
@@ -158,6 +161,166 @@ class C7RestorationTests(unittest.TestCase):
     @staticmethod
     def _output_hashes(manifest: dict) -> list[str]:
         return [frame["output_pixel_sha256"] for frame in manifest["frames"]]
+
+    def _assert_invalid_input(self, source: Path, config: Path, message: str) -> None:
+        output = self.root / "invalid-input-output"
+        diagnostic = io.StringIO()
+        with redirect_stderr(diagnostic):
+            code = main(
+                [
+                    "run",
+                    "--input",
+                    str(source),
+                    "--mask",
+                    str(self.fixture.masks),
+                    "--config",
+                    str(config),
+                    "--output",
+                    str(output),
+                    "--no-media",
+                ]
+            )
+        self.assertEqual(code, 2, diagnostic.getvalue())
+        self.assertIn(message, diagnostic.getvalue())
+        self.assertFalse(output.exists())
+
+    def test_exact_duration_on_non_unit_ticks(self) -> None:
+        source = self._input_copy("duration-even")
+        path = source / "video-manifest.json"
+        data = json.loads(path.read_bytes())
+        data.pop("bundle_digest")
+        data.update(timebase_ticks_per_second=24, frame_ticks=list(range(0, 48, 2)))
+        for duration in ("2/1", "4/2", {"numerator": 2, "denominator": 1}):
+            self._write_json(path, data | {"duration_seconds": duration})
+            bundle = load_input_bundle(source)
+            self.assertEqual(bundle.frame_ticks[8], 16)
+            self.assertEqual(bundle.records[8]["presentation_pts"], "2/3")
+
+    def test_wrong_duration_rejected_even_with_fresh_digest(self) -> None:
+        source = self._input_copy("duration-conflict")
+        path = source / "video-manifest.json"
+        data = json.loads(path.read_bytes())
+        data.update(timebase_ticks_per_second=24, frame_ticks=list(range(0, 48, 2)))
+        for duration in ("3/1", "20000000000000001/10000000000000000"):
+            data["duration_seconds"] = duration
+            projection = {
+                k: v
+                for k, v in data.items()
+                if k
+                not in ("scenario_kind", "clip_id", "clean_reference_in_input", "bundle_digest")
+            }
+            projection["frames"] = [
+                {k: v for k, v in frame.items() if k != "file"} for frame in data["frames"]
+            ]
+            data["bundle_digest"] = digest_json(projection)
+            self._write_json(path, data)
+            self._assert_invalid_input(source, self.fixture.config, "duration_seconds")
+
+    def test_invalid_or_missing_duration(self) -> None:
+        source = self._input_copy("duration-invalid")
+        path = source / "video-manifest.json"
+        data = json.loads(path.read_bytes())
+        data.pop("duration_seconds")
+        self._write_json(path, data)
+        self._assert_invalid_input(source, self.fixture.config, "duration_seconds")
+        for value in (
+            "0/1",
+            "-2/1",
+            "1/0",
+            "bad",
+            True,
+            2.0,
+            None,
+            {"numerator": True, "denominator": 1},
+        ):
+            with self.subTest(value=value):
+                self._write_json(path, data | {"duration_seconds": value})
+                self._assert_invalid_input(source, self.fixture.config, "duration_seconds")
+
+    def test_config_rejects_duplicate_keys_at_every_depth(self) -> None:
+        path = self.root / "ambiguous.json"
+        for raw in (
+            '{"repair": {}, "repair": {}}',
+            '{"repair":{"max_changed_fraction":"1/1000","max_changed_fraction":"1/4"}}',
+            '{"hints":{"mode":"off","mode":"optional"}}',
+            '{"photometric":{"enabled":true,"enabled":false}}',
+        ):
+            with self.subTest(raw=raw):
+                path.write_text(raw, encoding="utf-8")
+                self._assert_invalid_input(self.fixture.input, path, "duplicate JSON key")
+
+    def test_single_fraction_preserves_guard(self) -> None:
+        path = self.root / "guard.json"
+        cfg = json.loads(self.fixture.config.read_bytes())
+        cfg["repair"]["max_changed_fraction"] = "1/1000"
+        self._write_json(path, cfg)
+        self.assertEqual(load_config(path).max_changed_fraction, Fraction(1, 1000))
+        result = run_pipeline(
+            input_dir=self.fixture.input,
+            mask_dir=self.fixture.masks,
+            config_path=path,
+            output_dir=self.root / "guard",
+            export=False,
+        )
+        self.assertEqual(result.exit_code, 5)
+        self.assertEqual(result.manifest["status"], "PARTIAL")
+        self.assertEqual(result.manifest["comparison"]["repair"]["changed_pixels"], 0)
+
+    def test_config_numbers_reject_before_conversion(self) -> None:
+        path = self.root / "numeric.json"
+        for value in (2, -1, 10**320, True, float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                self._write_json(path, {"hints": {"min_confidence": value}})
+                self._assert_invalid_input(
+                    self.fixture.input,
+                    path,
+                    "invalid JSON" if isinstance(value, float) else "min_confidence",
+                )
+        for section, key in (
+            ("repair", "max_changed_fraction"),
+            ("defect", "min_context_fraction"),
+            ("photometric", "stable_max_residual_p95_dn"),
+        ):
+            for value in (10**320, True, float("inf"), float("nan")):
+                with self.assertRaises(ValueError):
+                    parse_config({section: {key: value}})
+        for value in (0, 1):
+            self.assertEqual(
+                parse_config({"hints": {"min_confidence": value}}).hint_min_confidence, value
+            )
+
+    def test_quality_limits_include_each_comparison_half(self) -> None:
+        error = np.zeros((2, 4, 8, 3), dtype=np.int16)
+        error[1, :, 4:] = 3
+        with self.assertRaisesRegex(Media7Error, "right frame 1"):
+            _check_quality(Path("comparison.mp4"), error, comparison=True)
+        error.fill(0)
+        error[0, 0, 0] = 12
+        with self.assertRaisesRegex(Media7Error, "left frame 0"):
+            _check_quality(Path("comparison.mp4"), error, comparison=True)
+
+    @unittest.skipUnless(_media_tools_available(), "FFmpeg/PyAV media tools unavailable")
+    def test_srgb_transfer_and_half_frame_quality(self) -> None:
+        import av
+
+        result = self._run("color", self.fixture.hints["occluded"], export=True)
+        self.assertEqual(result.exit_code, 5)
+        for name in ("before.mp4", "after.mp4", "comparison.mp4"):
+            record = result.manifest["media"]["files"][name]["verification"]
+            with av.open(str(result.output / name)) as container:
+                frames = list(container.decode(video=0))
+                self.assertEqual(len(frames), FRAME_COUNT)
+                for item in [container.streams.video[0].codec_context, *frames]:
+                    self.assertEqual(
+                        (item.colorspace, item.color_range, item.color_primaries, item.color_trc),
+                        (1, 1, 1, 13),
+                    )
+            self.assertEqual(
+                set(record["quality"]), {"left", "right"} if name == "comparison.mp4" else {"full"}
+            )
+            for quality in record["quality"].values():
+                self.assertLessEqual(quality["max_frame_mae_dn"], 2.0)
+                self.assertGreaterEqual(quality["min_frame_psnr_db"], 40.0)
 
     def test_standalone_without_motion_hint(self) -> None:
         result = self._run("standalone")

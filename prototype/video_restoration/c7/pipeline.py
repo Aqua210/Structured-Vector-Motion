@@ -144,6 +144,12 @@ def load_input_bundle(directory: Path) -> InputBundle:
         raise RunError(f"invalid fps/PTS declaration: {error}") from error
     if fps <= 0:
         raise RunError("fps must be positive")
+    try:
+        duration = read_fraction(manifest.get("duration_seconds"), "duration_seconds")
+    except ValueError as error:
+        raise RunError(str(error)) from error
+    if duration != frame_count / fps:
+        raise RunError("duration_seconds must equal frame_count / fps")
     frame_ticks_value = manifest.get("frame_ticks")
     if (
         not isinstance(frame_ticks_value, list)
@@ -675,6 +681,7 @@ def run_pipeline(
 
     media: dict = {"status": "SKIPPED", "files": {}}
     media_error: str | None = None
+    media_exit_code = 6
     if export:
         try:
             media = export_media(
@@ -685,6 +692,7 @@ def run_pipeline(
                 fps=bundle.fps.numerator,
             )
         except Media7Error as error:
+            media_exit_code = error.exit_code
             media_error = str(error)
             media = {"status": "FAILED", "files": {}, "error": media_error}
             diagnostics.append(f"media export failed: {error}")
@@ -708,7 +716,7 @@ def run_pipeline(
         exit_code = 7
     elif media["status"] == "FAILED":
         status = "FAILED"
-        exit_code = 7 if media_error and "decode" in media_error.lower() else 6
+        exit_code = media_exit_code
     elif outcome.unresolved_pixels:
         status = "PARTIAL"
         exit_code = 5

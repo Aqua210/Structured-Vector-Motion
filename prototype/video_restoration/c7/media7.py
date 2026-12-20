@@ -68,7 +68,45 @@ def _tool_version(ffmpeg: str, cwd: Path) -> str:
     return output.decode(errors="replace").splitlines()[0]
 
 
-def _verify_video(path: Path, expected: np.ndarray, *, fps: int) -> dict:
+# FFmpeg enum values for limited range, BT.709 matrix and primaries, sRGB transfer.
+_EXPECTED_COLOR = {"color_range": 1, "colorspace": 1, "color_primaries": 1, "color_trc": 13}
+
+
+def _check_color(path: Path, source: object) -> None:
+    for field, expected in _EXPECTED_COLOR.items():
+        actual = getattr(source, field, None)
+        if actual != expected:
+            raise Media7Error(
+                f"{path.name}: expected {field}={expected}, got {actual}", exit_code=7
+            )
+
+
+def _check_quality(path: Path, error: np.ndarray, *, comparison: bool) -> dict:
+    # Both halves must independently meet the per-PTS quality limits.
+    planes: tuple[tuple[str, np.ndarray], ...] = (("full", error),)
+    if comparison:
+        left, right = np.split(error, 2, axis=2)
+        planes = (("left", left), ("right", right))
+    quality = {}
+    for label, plane in planes:
+        mae = plane.mean(axis=(1, 2, 3))
+        mse = np.square(plane, dtype=np.float64).mean(axis=(1, 2, 3))
+        for index, (absolute, squared) in enumerate(zip(mae, mse, strict=True)):
+            if absolute > 2.0 or squared > 255.0**2 / 10**4:
+                raise Media7Error(
+                    f"{path.name}: {label} frame {index} violates MAE <= 2 DN or PSNR >= 40 dB",
+                    exit_code=7,
+                )
+        maximum = float(mse.max())
+        quality[label] = {
+            "max_frame_mae_dn": float(mae.max()),
+            "min_frame_psnr_db": 10 * math.log10(255**2 / maximum) if maximum else None,
+            "lossless_frames": np.flatnonzero(mse == 0).tolist(),
+        }
+    return quality
+
+
+def _verify_video(path: Path, expected: np.ndarray, *, fps: int, comparison: bool = False) -> dict:
     try:
         import av
     except ImportError as error:
@@ -111,6 +149,16 @@ def _verify_video(path: Path, expected: np.ndarray, *, fps: int) -> dict:
                 f"expected {expected.shape[0]}",
                 exit_code=7,
             )
+        if (
+            stream.duration is None
+            or stream.time_base is None
+            or (
+                abs(stream.duration * stream.time_base - Fraction(len(expected), fps))
+                > Fraction(1, 100)
+            )
+        ):
+            raise Media7Error(f"{path.name}: stream duration mismatch", exit_code=7)
+        _check_color(path, codec)
         color = {
             "color_range": str(codec.color_range),
             "colorspace": str(codec.colorspace),
@@ -118,13 +166,29 @@ def _verify_video(path: Path, expected: np.ndarray, *, fps: int) -> dict:
             "color_trc": str(codec.color_trc),
         }
         frames: list[np.ndarray] = []
-        pts: list[int | None] = []
+        pts: list[int] = []
         times: list[float] = []
         try:
             for frame in container.decode(stream):
-                frames.append(frame.to_ndarray(format="rgb24"))
+                _check_color(path, frame)
+                if (
+                    frame.pts is None
+                    or frame.time_base is None
+                    or (frame.pts * frame.time_base != Fraction(len(frames), fps))
+                ):
+                    raise Media7Error(
+                        f"{path.name}: decoded presentation time mismatch", exit_code=7
+                    )
+                frames.append(
+                    frame.to_ndarray(
+                        format="rgb24",
+                        src_colorspace="ITU709",
+                        src_color_range="MPEG",
+                        dst_color_range="JPEG",
+                    )
+                )
                 pts.append(frame.pts)
-                times.append(float(frame.time) if frame.time is not None else float("nan"))
+                times.append(float(frame.pts * frame.time_base))
         except av.error.FFmpegError as error:
             raise Media7Error(f"{path.name}: full decode failed: {error}", exit_code=7) from error
         metadata = {
@@ -149,27 +213,16 @@ def _verify_video(path: Path, expected: np.ndarray, *, fps: int) -> dict:
     error = np.abs(decoded.astype(np.int16) - expected.astype(np.int16))
     per_frame = error.mean(axis=(1, 2, 3))
     mse = float(np.mean(error.astype(np.float64) ** 2))
-    if float(per_frame.max()) > 8.0:
-        raise Media7Error(
-            f"{path.name}: decoded frame exceeds RGB MAE tolerance (8 DN)",
-            exit_code=7,
-        )
+    quality = _check_quality(path, error, comparison=comparison)
     expected_pts = list(range(expected.shape[0]))
     if pts != expected_pts:
         raise Media7Error(
             f"{path.name}: decoded PTS do not match frame indices 0..{expected.shape[0] - 1}",
             exit_code=7,
         )
-    expected_times = [index / fps for index in range(expected.shape[0])]
-    if any(
-        abs(actual - wanted) > 1e-6 for actual, wanted in zip(times, expected_times, strict=True)
-    ):
-        raise Media7Error(
-            f"{path.name}: decoded presentation times do not match {fps}/1 fps",
-            exit_code=7,
-        )
     return {
         **metadata,
+        "quality": quality,
         "decoded_frames": len(frames),
         "decoded_pts": pts,
         "decoded_times_seconds": [round(value, 9) for value in times],
@@ -193,8 +246,8 @@ def export_media(
     executable = resolve_ffmpeg(ffmpeg)
     version = _tool_version(executable, output)
     convert = (
-        "scale=in_range=full:out_range=tv:out_color_matrix=bt709,"
-        "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+        "scale=in_range=full:out_range=tv:out_color_matrix=bt709:flags=bicubic+accurate_rnd,"
+        "setparams=range=limited:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709"
     )
     profile = [
         "-an",
@@ -219,7 +272,7 @@ def export_media(
         "-color_primaries",
         "bt709",
         "-color_trc",
-        "bt709",
+        "iec61966-2-1",
         "-color_range",
         "tv",
         "-video_track_timescale",
@@ -262,7 +315,9 @@ def export_media(
                 arguments += ["-vf", convert]
             arguments += [*profile, relative]
             _run(arguments, output)
-            verification = _verify_video(staging / name, expected, fps=fps)
+            verification = _verify_video(
+                staging / name, expected, fps=fps, comparison=len(source_directories) == 2
+            )
             sanitized = [name if item == relative else item for item in arguments[1:-1]]
             media[name] = {
                 "file": name,

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from .hints import HINT_MODES
-from .util import digest_json
+from .util import digest_json, read_json
 
 CONFIG_PROFILE = "svm-c7-restoration-config@0.1"
 
@@ -54,10 +53,9 @@ def _integer(value: object, label: str, minimum: int, maximum: int) -> int:
 def _number(value: object, label: str, minimum: float, maximum: float) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise ValueError(f"{label} must be a number")
-    number = float(value)
-    if not minimum <= number <= maximum:
+    if not minimum <= value <= maximum:
         raise ValueError(f"{label} must be within [{minimum}, {maximum}]")
-    return number
+    return float(value)
 
 
 def _fraction(value: object, label: str) -> Fraction:
@@ -65,7 +63,7 @@ def _fraction(value: object, label: str) -> Fraction:
         raise ValueError(f"{label} must be a fraction")
     try:
         fraction = Fraction(value) if isinstance(value, (int, float, str)) else None
-    except (ValueError, ZeroDivisionError) as error:
+    except (ValueError, ZeroDivisionError, OverflowError) as error:
         raise ValueError(f"{label} must be a fraction") from error
     if fraction is None or not Fraction(0) < fraction <= Fraction(1):
         raise ValueError(f"{label} must be within (0, 1]")
@@ -221,4 +219,4 @@ def parse_config(payload: object) -> RepairConfig:
 
 
 def load_config(path: Path) -> RepairConfig:
-    return parse_config(json.loads(path.read_text(encoding="utf-8")))
+    return parse_config(read_json(path))
