@@ -68,7 +68,7 @@ G1 与 Phase 1 D1 分开。Camera、移动或删除关键帧、连续颜色插�
 | 独立测试 | 夹具 `aef543ef483437e9b11ecd25ca6e8ee2d510e48d` · 测试 `6ed77fd3a99197dd3dc187aeb196857afd0da8d8` |
 | 集成候选 | `bb00463c43d80f4a11089371bdb21afdcb237a97` · [四格 CI #325](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50510671859) |
 | 独立审查 | `1ae63397954e6c9fb0b7db25a626920796512cef` · [PASS 报告](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/1ae63397954e6c9fb0b7db25a626920796512cef/docs/reviews/r9-style-fill-bb00463.md) |
-| 上游 main | 已签收候选，发布复验待完成 · [最终发布台账](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/agent/planning-r9-style-fill/docs/planning/style-fill-r9.md) |
+| 上游 main | `c7b765dab74e312d2ca271a5f540283bd409b6fc` · [发布四格 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50619497262) · PASS |
 
 ## 契约签收
 
@@ -97,3 +97,30 @@ CreatePath 工作副本，完成 22 个界面操作，九份固定取景 FINAL �
 策划确认远端 main 仍为固定派工基线；将在干净本地 main 快进至签收候选并汇入
 此策划签收文档，再执行本地全量、静态、CLI 与 Edge 复验。正式推送及发布 CI
 证据登记在策划分支的最终台账。
+
+## 上游发布复核
+
+发布前再次核对上游 main 为 `2fc3ff34720ffdf53eb609a0cc57f95836dca348`，干净本地
+main 快进至签收候选，再合入策划签收 `71deff7ab1dd87cdc4cd21cee7709100238e297c`。
+最终发布提交为 `c7b765dab74e312d2ca271a5f540283bd409b6fc`，与候选的唯一内容
+差异为本策划文档。Core、Schema、Spec、Demo 与 CI 配置均保持固定基线内容。
+
+本地 Windows Python 3.12.9 的发布 checkout 执行 19 项 CI 工作流检查，全部退出 0，
+包括 626 项 unittest、7 项 Armor、Ruff 格式与检查、Pyright 及 CLI/Golden 冒烟。
+同一发布 checkout 的真实 Edge 再完成 22 项操作、九份固定取景 FINAL SVG 重开
+逐字节一致，浏览器错误为零。最终检查通过后正常非强制直推 main，远端 SHA
+和干净本地 main 如上所记。未创建 PR。
+
+发布 [Actions](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50619497262)
+四格均 SUCCESS，逐格实际 checkout 由原始日志 `git log -1 --format=%H` 核对为发布 SHA。
+
+| 平台 | Python | 测试 | 作业 |
+| --- | --- | --- | --- |
+| Ubuntu | 3.11 | 626 + 7 全过 | [156193670896](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50619497262/job/156193670896) |
+| Ubuntu | 3.12 | 626 + 7 全过 | [156193671006](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50619497262/job/156193671006) |
+| Windows | 3.11 | 626 + 7 全过 | [156193670656](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50619497262/job/156193670656) |
+| Windows | 3.12 | 626 + 7 全过 | [156193670985](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50619497262/job/156193670985) |
+
+R9 状态为 RELEASED，F1–F6 关闭。集成候选与独立审查证据保留原 SHA 和分支。
+本轮发布后记录保留在策划分支。Camera 后续单独派工，A/B/C 独立验收，C R1-002
+继续 DRAFT，G1 与 Phase 1 D1 分开管理。
