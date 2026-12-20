@@ -66,9 +66,9 @@ G1 与 Phase 1 D1 分开。Camera、移动或删除关键帧、连续颜色插�
 | 冻结契约 | `ce1961cf054a0efd2ad43eae04de6a27230ad89d` §1–7 |
 | 实践 | `1cc886cfe303f3f653d39e3894526b30bfa0f241` |
 | 独立测试 | 夹具 `aef543ef483437e9b11ecd25ca6e8ee2d510e48d` · 测试 `6ed77fd3a99197dd3dc187aeb196857afd0da8d8` |
-| 集成候选 | 待组装 |
-| 独立审查 | 只读预审 |
-| 上游 main | 待门禁 |
+| 集成候选 | `bb00463c43d80f4a11089371bdb21afdcb237a97` · [四格 CI #325](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50510671859) |
+| 独立审查 | `1ae63397954e6c9fb0b7db25a626920796512cef` · [PASS 报告](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/1ae63397954e6c9fb0b7db25a626920796512cef/docs/reviews/r9-style-fill-bb00463.md) |
+| 上游 main | 已签收候选，发布复验待完成 · [最终发布台账](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/agent/planning-r9-style-fill/docs/planning/style-fill-r9.md) |
 
 ## 契约签收
 
@@ -84,3 +84,16 @@ Inspector 应支持三种颜色格式的完整往返。
 95/96 和末键后的 hold 取样及固定视口重开。实践线的 Edge 另使用带 Style 的
 CreatePath 工作副本，完成 22 个界面操作，九份固定取景 FINAL 样本重开前后
 逐字节一致。正式验收以整合候选为准。
+
+## 候选签收与发布复验
+
+候选 `bb00463c43d80f4a11089371bdb21afdcb237a97` 的 F1–F6 正式通过。独立 CI 与策划
+分别核对四格 push CI 的实际 checkout，每格 626 项 unittest、7 项 Armor 通过。
+独立 HTTP 15 项、Golden O 9 项、14 项 CLI 冒烟及静态检查通过。真实 Edge 完成
+22 项操作、九份固定取景 FINAL SVG 保存重开逐字节一致，原始 Demo 002 未变。
+独立审查报告 `1ae63397954e6c9fb0b7db25a626920796512cef` 绑定同一候选，阻断清单为空。
+附加 Edge 验证实际几何节点 none、八位颜色 alpha、大小写往返及 R8 opacity 回归。
+
+策划确认远端 main 仍为固定派工基线；将在干净本地 main 快进至签收候选并汇入
+此策划签收文档，再执行本地全量、静态、CLI 与 Edge 复验。正式推送及发布 CI
+证据登记在策划分支的最终台账。
