@@ -5,7 +5,7 @@ import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from .anchored_regeneration import (
@@ -23,6 +23,7 @@ from .motion import (
     MotionRevisionDelta,
     _group_transform_property,
     canonical_motion_number,
+    canonical_track_value,
 )
 from .operations import get_operation_registry
 from .proposal_generators import AnchoredProposalProvider, DeterministicProposalProvider
@@ -37,6 +38,7 @@ from .renderers import SVGRenderer, SVGRenderOptions
 from .revisions import (
     AddKeyframeChange,
     CreateGroupTransformTrackChange,
+    CreateStyleTrackChange,
     CreateTrackChange,
     Revision,
     RevisionStore,
@@ -88,11 +90,28 @@ class StudioPreparedEdit:
     _runtime: _EditorRuntime
     contract: AnchoredRegenerationContract | None
     preview_id: str
-    group_preview: dict[str, Any] | None = None
+    preview_details: dict[str, Any] | None = None
 
     @property
-    def adds_group_keyframe(self) -> bool:
-        return self.group_preview is not None and self.group_preview["kind"] == "group-keyframe-add"
+    def is_group_keyframe_preview(self) -> bool:
+        return self.preview_details is not None and self.preview_details["kind"] in {
+            "group-keyframe-add",
+            "group-keyframe-edit",
+        }
+
+    @property
+    def is_style_opacity_preview(self) -> bool:
+        return self.preview_details is not None and self.preview_details["kind"] == "style-opacity"
+
+    @property
+    def is_style_preview(self) -> bool:
+        return self.is_style_opacity_preview or (
+            self.preview_details is not None and self.preview_details["kind"] == "style-fill"
+        )
+
+    @property
+    def requires_isolated_projection(self) -> bool:
+        return self.is_group_keyframe_preview or self.is_style_preview
 
     @property
     def document(self) -> dict[str, Any]:
@@ -223,6 +242,151 @@ class DocumentEditorSession:
             proposal, self._build_runtime(document), contract, proposal.proposal_id
         )
 
+    def prepare_style_opacity(
+        self, operation: str, payload: dict[str, Any], tick: int, actor: GeneratorProvenance
+    ) -> StudioPreparedEdit:
+        return self.prepare_style_edit("opacity", operation, payload, tick, actor)
+
+    def prepare_style_edit(
+        self,
+        property_name: Literal["opacity", "fill"],
+        operation: str,
+        payload: dict[str, Any],
+        tick: int,
+        actor: GeneratorProvenance,
+    ) -> StudioPreparedEdit:
+        document = self.document
+        animation = document["animation"]
+        value_type = "color" if property_name == "fill" else "number"
+        default_interpolation = "hold" if property_name == "fill" else "linear"
+        interpolations = {"hold"} if property_name == "fill" else SUPPORTED_INTERPOLATIONS
+        create = None
+        track = None
+        if operation == "create":
+            entity = payload["entity"]
+            if not isinstance(entity, str) or not entity:
+                raise DocumentError("Style creation requires an Entity ID")
+            interpolation = payload.get("interpolation", default_interpolation)
+            if not isinstance(interpolation, str) or interpolation not in interpolations:
+                raise DocumentError(f"Unsupported {property_name} Track interpolation")
+        else:
+            track_id = payload["track"]
+            if not isinstance(track_id, str) or not track_id:
+                raise DocumentError("Style authoring requires a Track ID")
+            track = self._track(document, track_id)
+            target = track["target"]
+            entity = target.get("entity")
+            interpolation = track.get("interpolation", "linear")
+            if (
+                track["value_type"] != value_type
+                or target.get("property") != property_name
+                or interpolation not in interpolations
+            ):
+                raise DocumentError(f"Style authoring requires an existing {property_name} Track")
+
+        styles = document.get("presentation", {}).get("styles", [])
+        style = next((item for item in styles if item["entity"] == entity), None)
+        if style is None:
+            raise DocumentError("Style authoring requires an existing Entity Style")
+        value = payload.get("value", style[property_name])
+        if property_name == "fill":
+            value = canonical_track_value({"value_type": value_type}, value)
+        else:
+            if type(value) not in {int, float}:
+                raise DocumentError("Opacity Keyframe value must be a finite number")
+            try:
+                value = canonical_motion_number(value)
+            except OverflowError as exc:
+                raise DocumentError("Opacity Keyframe value must be a finite number") from exc
+            if not 0 <= value <= 1:
+                raise DocumentError("Opacity Keyframe value must be in [0, 1]")
+
+        if track is None:
+            target = {"entity": entity, "property": property_name}
+            tracks = animation["content"]
+            if any(item["target"] == target for item in tracks):
+                raise DocumentError(f"The Entity already has a {property_name} Track")
+            target_digest = hashlib.sha256(
+                canonical_bytes((document["document_id"], target))
+            ).hexdigest()
+            track_id = self._unused_identity(
+                f"track:studio-{property_name}-{target_digest}", {item["id"] for item in tracks}
+            )
+            keyframe_tick = 0
+            keyframe_id = self._keyframe_identity(track_id, keyframe_tick)
+            timebase = animation.get("timebase")
+            ticks_per_second = 24 if timebase is None else timebase["ticks_per_second"]
+            create = CreateStyleTrackChange(
+                track_id, entity, property_name, ticks_per_second, interpolation
+            )
+        else:
+            track_id = track["id"]
+            keyframe_tick = tick
+            if operation == "add":
+                if tick <= 0 or any(frame["tick"] == tick for frame in track["keyframes"]):
+                    raise DocumentError("Style insertion requires an unoccupied positive tick")
+                keyframe_id = self._unused_identity(
+                    self._keyframe_identity(track_id, tick),
+                    {frame["id"] for frame in track["keyframes"]},
+                )
+            else:
+                keyframe_id = payload["keyframe"]
+                if not isinstance(keyframe_id, str) or not keyframe_id:
+                    raise DocumentError("Style editing requires a Keyframe ID")
+                key = next(
+                    (frame for frame in track["keyframes"] if frame["id"] == keyframe_id), None
+                )
+                if key is None or key["tick"] != tick:
+                    raise DocumentError("The Keyframe ID and tick must match an existing Style key")
+                if canonical_track_value(track, key["value"]) == value:
+                    raise DocumentError("SetKeyframeValueChange must change the canonical value")
+
+        keyframe_change = (
+            SetKeyframeValueChange(track_id, keyframe_id, value)
+            if operation == "edit"
+            else AddKeyframeChange(track_id, keyframe_id, keyframe_tick, value)
+        )
+        changes = (keyframe_change,) if create is None else (create, keyframe_change)
+        head = self.head
+        identity = hashlib.sha256(
+            canonical_bytes(
+                (head, operation, track_id, keyframe_id, keyframe_tick, value, interpolation)
+            )
+        ).hexdigest()
+        proposal = Proposal(
+            f"proposal:studio-{property_name}:{identity}",
+            head,
+            actor,
+            Transaction(
+                f"transaction:studio-{property_name}:{identity}",
+                changes,
+                f"Studio {property_name} authoring",
+            ),
+        )
+        return replace(
+            self.prepare_studio_edit(proposal),
+            preview_id=f"preview:studio:{uuid4().hex}",
+            preview_details={
+                "kind": f"style-{property_name}",
+                "operation": operation,
+                "entity": entity,
+                "track": track_id,
+                "keyframe": keyframe_id,
+                "keyframe_tick": keyframe_tick,
+                "value": value,
+                "interpolation": interpolation,
+            },
+        )
+
+    @staticmethod
+    def _unused_identity(prefix: str, existing_ids: set[str]) -> str:
+        identity = prefix
+        suffix = 2
+        while identity in existing_ids:
+            identity = f"{prefix}-{suffix}"
+            suffix += 1
+        return identity
+
     def prepare_group_track(
         self,
         group_id: str,
@@ -294,7 +458,7 @@ class DocumentEditorSession:
         return replace(
             prepared,
             preview_id=f"preview:studio:{uuid4().hex}",
-            group_preview={
+            preview_details={
                 "kind": "group-track-create",
                 "group_id": group_id,
                 "property": property_name,
@@ -305,13 +469,9 @@ class DocumentEditorSession:
             },
         )
 
-    def prepare_group_keyframe(
-        self, track_id: str, tick: int, value: Any, actor: GeneratorProvenance
-    ) -> StudioPreparedEdit:
+    def _studio_group_numeric_track(self, track_id: str) -> dict[str, Any]:
         if not isinstance(track_id, str) or not track_id:
             raise DocumentError("A Group Keyframe requires a Track ID")
-        if type(tick) is not int or tick <= 0:
-            raise DocumentError("A subsequent Group Keyframe requires a positive integer tick")
         document = self.document
         track = self._track(document, track_id)
         target = track["target"]
@@ -326,16 +486,29 @@ class DocumentEditorSession:
             raise DocumentError(
                 "A Group Keyframe requires an existing numeric Group Transform Track"
             )
-        if any(frame["tick"] == tick for frame in track["keyframes"]):
-            raise DocumentError(f"Track {track_id} already has a Keyframe at {tick}")
+        return track
+
+    @staticmethod
+    def _studio_group_keyframe_value(track: dict[str, Any], value: Any) -> int | float:
         if type(value) not in {int, float}:
             raise DocumentError("A Group Keyframe value must be a finite number")
         try:
             value = canonical_motion_number(value)
         except OverflowError as exc:
             raise DocumentError("A Group Keyframe value must be a finite number") from exc
-        if target["property"] == "scale" and value <= 0:
+        if track["target"]["property"] == "scale" and value <= 0:
             raise DocumentError("A Group scale Keyframe value must be positive")
+        return value
+
+    def prepare_group_keyframe(
+        self, track_id: str, tick: int, value: Any, actor: GeneratorProvenance
+    ) -> StudioPreparedEdit:
+        if type(tick) is not int or tick <= 0:
+            raise DocumentError("A subsequent Group Keyframe requires a positive integer tick")
+        track = self._studio_group_numeric_track(track_id)
+        if any(frame["tick"] == tick for frame in track["keyframes"]):
+            raise DocumentError(f"Track {track_id} already has a Keyframe at {tick}")
+        value = self._studio_group_keyframe_value(track, value)
 
         keyframe_prefix = self._keyframe_identity(track_id, tick)
         existing_ids = {frame["id"] for frame in track["keyframes"]}
@@ -361,8 +534,72 @@ class DocumentEditorSession:
         return replace(
             self.prepare_studio_edit(proposal),
             preview_id=f"preview:studio:{uuid4().hex}",
-            group_preview={
+            preview_details={
                 "kind": "group-keyframe-add",
+                "track": track_id,
+                "keyframe": keyframe_id,
+                "keyframe_tick": tick,
+                "value": value,
+            },
+        )
+
+    def studio_keyframe_contract(
+        self, track: dict[str, Any], keyframe_id: str
+    ) -> AnchoredRegenerationContract:
+        anchors = tuple(
+            ImpactTarget("set_keyframe_value", track["id"], frame["id"])
+            for frame in track["keyframes"]
+            if frame["id"] != keyframe_id
+        )
+        impact = ImpactTarget("set_keyframe_value", track["id"], keyframe_id)
+        return AnchoredRegenerationContract(self.head, anchors, anchors, anchors, (impact,))
+
+    def prepare_group_keyframe_edit(
+        self,
+        track_id: str,
+        keyframe_id: str,
+        tick: int,
+        value: Any,
+        actor: GeneratorProvenance,
+    ) -> StudioPreparedEdit:
+        if not isinstance(keyframe_id, str) or not keyframe_id:
+            raise DocumentError("A Group Keyframe edit requires a Keyframe ID")
+        if type(tick) is not int or tick < 0:
+            raise DocumentError("A Group Keyframe edit requires a non-negative integer tick")
+        track = self._studio_group_numeric_track(track_id)
+        key = next((frame for frame in track["keyframes"] if frame["id"] == keyframe_id), None)
+        if key is None or key["tick"] != tick:
+            raise DocumentError("The Keyframe ID and tick must match an existing key on the Track")
+        value = self._studio_group_keyframe_value(track, value)
+        if canonical_motion_number(key["value"]) == value:
+            raise DocumentError("SetKeyframeValueChange must change the canonical value")
+
+        contract = (
+            self.studio_keyframe_contract(track, keyframe_id)
+            if track["target"]["property"] in {"translate.x", "translate.y"}
+            and len(track["keyframes"]) > 1
+            else None
+        )
+        head = self.head
+        identity = hashlib.sha256(
+            canonical_bytes((head, track_id, keyframe_id, tick, value))
+        ).hexdigest()
+        proposal = Proposal(
+            f"proposal:studio-group-keyframe-edit:{identity}",
+            head,
+            actor,
+            Transaction(
+                f"transaction:studio-group-keyframe-edit:{identity}",
+                (SetKeyframeValueChange(track_id, keyframe_id, value),),
+                "Studio Group Transform Keyframe edit",
+            ),
+        )
+        return replace(
+            self.prepare_studio_edit(proposal, contract),
+            preview_id=f"preview:studio:{uuid4().hex}",
+            preview_details={
+                "kind": "group-keyframe-edit",
+                "mode": "anchored" if contract is not None else "ordinary",
                 "track": track_id,
                 "keyframe": keyframe_id,
                 "keyframe_tick": tick,
@@ -408,7 +645,9 @@ class DocumentEditorSession:
     ) -> dict[str, Any]:
         if preview_id is not _OMITTED:
             self.require_studio_preview(preview_id)
-        elif self.studio_preview is not None and self.studio_preview.group_preview is not None:
+        elif self.studio_preview is not None and self.studio_preview.preview_details is not None:
+            if self.studio_preview.is_style_preview:
+                raise DocumentError("取消样式预览需要预览标识")
             raise DocumentError("取消对象组运动预览需要预览标识")
         response = project()
         self.studio_preview = None
@@ -420,13 +659,13 @@ class DocumentEditorSession:
         project: Callable[[StudioPreparedEdit], dict[str, Any]],
     ) -> tuple[Revision, dict[str, Any]]:
         self._require_studio_edit_head(prepared.proposal)
-        if prepared.group_preview is not None or prepared.contract is not None:
+        if prepared.preview_details is not None or prepared.contract is not None:
             if self.studio_preview is not prepared:
                 raise ProposalConflictError("待确认的修改已有更新")
-        if prepared.adds_group_keyframe:
+        if prepared.requires_isolated_projection:
             # Revalidate Policy before rendering. Evaluate into a separate
             # runtime so a failed acceptance leaves the pending cache intact.
-            validated = self.prepare_studio_edit(prepared.proposal)
+            validated = self.prepare_studio_edit(prepared.proposal, prepared.contract)
             prepared = replace(prepared, _runtime=validated._runtime)
         response = project(prepared)
         if prepared.contract is None:
