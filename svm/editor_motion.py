@@ -17,6 +17,7 @@ from .artifacts import ArtifactResolver, ArtifactStore
 from .backends import GeometryBackend
 from .evaluator import DocumentError, Evaluator, Quality, canonical_bytes
 from .motion import (
+    CAMERA_TRACK_PROPERTIES,
     GROUP_TRANSFORM_TRACK_PROPERTIES,
     SUPPORTED_INTERPOLATIONS,
     MotionEvaluator,
@@ -37,6 +38,7 @@ from .proposals import (
 from .renderers import SVGRenderer, SVGRenderOptions
 from .revisions import (
     AddKeyframeChange,
+    CreateCameraTransformTrackChange,
     CreateGroupTransformTrackChange,
     CreateStyleTrackChange,
     CreateTrackChange,
@@ -110,8 +112,12 @@ class StudioPreparedEdit:
         )
 
     @property
+    def is_camera_preview(self) -> bool:
+        return self.preview_details is not None and self.preview_details["kind"] == "camera-motion"
+
+    @property
     def requires_isolated_projection(self) -> bool:
-        return self.is_group_keyframe_preview or self.is_style_preview
+        return self.is_group_keyframe_preview or self.is_style_preview or self.is_camera_preview
 
     @property
     def document(self) -> dict[str, Any]:
@@ -370,6 +376,135 @@ class DocumentEditorSession:
                 "kind": f"style-{property_name}",
                 "operation": operation,
                 "entity": entity,
+                "track": track_id,
+                "keyframe": keyframe_id,
+                "keyframe_tick": keyframe_tick,
+                "value": value,
+                "interpolation": interpolation,
+            },
+        )
+
+    def prepare_camera_edit(
+        self, operation: str, payload: dict[str, Any], tick: int, actor: GeneratorProvenance
+    ) -> StudioPreparedEdit:
+        document = self.document
+        camera = document["presentation"].get("camera")
+        if not isinstance(camera, dict):
+            raise DocumentError("Camera authoring requires an existing Camera")
+        animation = document["animation"]
+        tracks = animation["content"]
+        track = None
+        create = None
+
+        if operation == "create":
+            property_name = payload["property"]
+            interpolation = payload.get("interpolation", "linear")
+            if not isinstance(property_name, str) or property_name not in CAMERA_TRACK_PROPERTIES:
+                raise DocumentError("Unsupported Camera Track property")
+            if not isinstance(interpolation, str) or interpolation not in SUPPORTED_INTERPOLATIONS:
+                raise DocumentError("Unsupported Camera Track interpolation")
+            target = {"camera": "presentation", "property": property_name}
+            if any(item["target"] == target for item in tracks):
+                raise DocumentError("The Camera already has a Track for this property")
+            base_value = (
+                camera["position"][0 if property_name == "position.x" else 1]
+                if property_name in {"position.x", "position.y"}
+                else camera[property_name]
+            )
+            value = payload.get("value", base_value)
+        else:
+            track_id = payload["track"]
+            if not isinstance(track_id, str) or not track_id:
+                raise DocumentError("Camera authoring requires a Track ID")
+            track = self._track(document, track_id)
+            target = track["target"]
+            property_name = target.get("property")
+            interpolation = track.get("interpolation", "linear")
+            if (
+                track["value_type"] != "number"
+                or target.get("camera") != "presentation"
+                or property_name not in CAMERA_TRACK_PROPERTIES
+                or interpolation not in SUPPORTED_INTERPOLATIONS
+                or track.get("provenance") is not None
+            ):
+                raise DocumentError("Camera authoring requires an ordinary numeric Camera Track")
+            value = payload["value"]
+
+        if type(value) not in {int, float}:
+            raise DocumentError("Camera Keyframe value must be a finite number")
+        try:
+            value = canonical_motion_number(value)
+        except OverflowError as exc:
+            raise DocumentError("Camera Keyframe value must be a finite number") from exc
+        if property_name == "scale" and value <= 0:
+            raise DocumentError("Camera scale Keyframe value must be positive")
+
+        if track is None:
+            target_digest = hashlib.sha256(
+                canonical_bytes((document["document_id"], target))
+            ).hexdigest()
+            track_id = self._unused_identity(
+                f"track:studio-camera-{target_digest}", {item["id"] for item in tracks}
+            )
+            keyframe_tick = 0
+            keyframe_id = self._keyframe_identity(track_id, keyframe_tick)
+            timebase = animation.get("timebase")
+            ticks_per_second = 24 if timebase is None else timebase["ticks_per_second"]
+            create = CreateCameraTransformTrackChange(
+                track_id, property_name, ticks_per_second, interpolation
+            )
+        else:
+            track_id = track["id"]
+            keyframe_tick = tick
+            if operation == "add":
+                if tick <= 0 or any(frame["tick"] == tick for frame in track["keyframes"]):
+                    raise DocumentError("Camera insertion requires an unoccupied positive tick")
+                keyframe_id = self._unused_identity(
+                    self._keyframe_identity(track_id, tick),
+                    {frame["id"] for frame in track["keyframes"]},
+                )
+            else:
+                keyframe_id = payload["keyframe"]
+                if not isinstance(keyframe_id, str) or not keyframe_id:
+                    raise DocumentError("Camera editing requires a Keyframe ID")
+                key = next(
+                    (frame for frame in track["keyframes"] if frame["id"] == keyframe_id), None
+                )
+                if key is None or key["tick"] != tick:
+                    raise DocumentError(
+                        "The Keyframe ID and tick must match an existing Camera key"
+                    )
+                if canonical_track_value(track, key["value"]) == value:
+                    raise DocumentError("SetKeyframeValueChange must change the canonical value")
+
+        keyframe_change = (
+            SetKeyframeValueChange(track_id, keyframe_id, value)
+            if operation == "edit"
+            else AddKeyframeChange(track_id, keyframe_id, keyframe_tick, value)
+        )
+        changes = (keyframe_change,) if create is None else (create, keyframe_change)
+        head = self.head
+        identity = hashlib.sha256(
+            canonical_bytes(
+                (head, operation, track_id, keyframe_id, keyframe_tick, value, interpolation)
+            )
+        ).hexdigest()
+        proposal = Proposal(
+            f"proposal:studio-camera:{identity}",
+            head,
+            actor,
+            Transaction(
+                f"transaction:studio-camera:{identity}", changes, "Studio Camera Motion authoring"
+            ),
+        )
+        return replace(
+            self.prepare_studio_edit(proposal),
+            preview_id=f"preview:studio:{uuid4().hex}",
+            preview_details={
+                "kind": "camera-motion",
+                "operation": operation,
+                "camera": "presentation",
+                "property": property_name,
                 "track": track_id,
                 "keyframe": keyframe_id,
                 "keyframe_tick": keyframe_tick,
@@ -648,6 +783,8 @@ class DocumentEditorSession:
         elif self.studio_preview is not None and self.studio_preview.preview_details is not None:
             if self.studio_preview.is_style_preview:
                 raise DocumentError("取消样式预览需要预览标识")
+            if self.studio_preview.is_camera_preview:
+                raise DocumentError("取消相机预览需要预览标识")
             raise DocumentError("取消对象组运动预览需要预览标识")
         response = project()
         self.studio_preview = None
