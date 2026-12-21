@@ -95,6 +95,7 @@ class StudioFillR9Test(unittest.TestCase):
     def test_f1_create_defaults_explicit_colors_and_one_revision(self):
         for fields in (
             {},
+            {"tick": 24},
             {"value": "none"},
             {"value": "#abcdef"},
             {"value": "#FEDcba80", "interpolation": "hold"},
@@ -103,8 +104,9 @@ class StudioFillR9Test(unittest.TestCase):
                 document = f.demo_document()
                 f.style_of(document, f.FACE)["fill"] = "#a1B2c380"
                 self.action("open", document=document)
-                before = self.snapshot(48)
-                pending = self.preview(**CREATE_FIELDS, **fields)
+                preview_tick = fields.get("tick", CREATE_FIELDS["tick"])
+                before = self.snapshot(preview_tick)
+                pending = self.preview(**{**CREATE_FIELDS, **fields})
                 value = fields.get("value", "#a1B2c380")
                 self.assertEqual(pending["entity"], f.FACE)
                 self.assertTrue(pending["track"].startswith("track:studio-fill-"))
@@ -134,7 +136,7 @@ class StudioFillR9Test(unittest.TestCase):
                 self.assertEqual(accepted["document"], expected)
                 self.assert_sample(0, f.FACE, pending["track"], value)
                 self.assert_sample(1_000_000, f.FACE, pending["track"], value)
-                self.assertEqual(self.action("undo", tick=48)["svg"], before[0]["svg"])
+                self.assertEqual(self.action("undo", tick=preview_tick)["svg"], before[0]["svg"])
                 self.assertEqual(self.action("redo", tick=72), accepted)
 
     def test_f2_locked_edit_operations_preserve_other_document_and_geometry(self):
@@ -212,7 +214,26 @@ class StudioFillR9Test(unittest.TestCase):
                         (192, "#7C5CFC"),
                     ):
                         self.assert_sample(tick, f.BODY, f.BODY_TRACK, color)
+                if fields["tick"] == 0:
+                    for tick, color in ((0, "#123456"), (23, "#123456"), (24, "none")):
+                        self.assert_sample(tick, f.BODY, f.BODY_TRACK, color)
                 document = accepted["document"]
+
+    def test_f2_explicit_hex_insertion_preserves_both_boundary_intervals(self):
+        document = f.demo_document()
+        self.action("open", document=document)
+        pending = self.preview(**{**ADD_FIELDS, "value": "#112233"})
+        accepted = self.accept_one(
+            pending, 72, (AddKeyframeChange(f.BODY_TRACK, pending["keyframe"], 24, "#112233"),)
+        )
+        expected = deepcopy(document)
+        keys = r6.track_by_id(expected, f.BODY_TRACK)["keyframes"]
+        keys.insert(1, {"id": pending["keyframe"], "tick": 24, "value": "#112233"})
+        self.assertEqual(accepted["document"], expected)
+        self.assert_sample(23, f.BODY, f.BODY_TRACK, "#7C5CFC")
+        for tick in range(24, 48):
+            self.assert_sample(tick, f.BODY, f.BODY_TRACK, "#112233")
+        self.assert_sample(48, f.BODY, f.BODY_TRACK, "#FF6B8A")
 
     def test_f2_same_sample_and_tail_add_hold(self):
         self.action("open", document=f.demo_document())
@@ -554,7 +575,12 @@ class StudioFillR9Test(unittest.TestCase):
         )["preview"]
         self.assertEqual(replacement["kind"], "style-opacity")
         self.action(ACCEPT, preview=pending["id"], status=409)
-        self.action(CLEAR, preview=replacement["id"])
+        fill_again = self.preview(**ADD_FIELDS)
+        before = self.snapshot(24)
+        self.action(ACCEPT, preview=replacement["id"], status=409)
+        self.action(CLEAR, preview=replacement["id"], status=409)
+        self.assert_unchanged(before)
+        self.action(CLEAR, preview=fill_again["id"])
         direct = self.action("track-keyframe", track=opacity.HALO_TRACK, tick=24, value=0.5)
         self.assertEqual(direct["motionValues"][opacity.HALO_TRACK], 0.5)
         pending = self.preview(**ADD_FIELDS)
