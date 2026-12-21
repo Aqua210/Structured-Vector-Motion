@@ -124,3 +124,12 @@ main 快进至签收候选，再合入策划签收 `71deff7ab1dd87cdc4cd21cee770
 R9 状态为 RELEASED，F1–F6 关闭。集成候选与独立审查证据保留原 SHA 和分支。
 本轮发布后记录保留在策划分支。Camera 后续单独派工，A/B/C 独立验收，C R1-002
 继续 DRAFT，G1 与 Phase 1 D1 分开管理。
+
+## 发布后独立审查补验
+
+审查线追加报告 `2187caf4706b93d1c1af07df31226427e6890f8d`，仍绑定签收候选
+`bb00463c43d80f4a11089371bdb21afdcb237a97`。正常 HTTP 的 R8/R9 双向候选替换、
+五个不同令牌、旧确认及取消 409、无令牌请求 400、故障后原令牌重试及并发单次提交均通过。
+审查线另核对正式发布 SHA 与四格作业实际 checkout 一致，各 626 项 unittest 加 7 项 Armor。
+本追加证据归档于策划分支，原签收候选和已发布 main SHA 保留。
+[追加独立审查](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/2187caf4706b93d1c1af07df31226427e6890f8d/docs/reviews/r9-style-fill-bb00463.md)
