@@ -1,6 +1,6 @@
 # SVM R10 · Studio Camera Motion 创作策划
 
-状态：契约协调中。
+状态：契约已签收，实践与 CI 独立开发。
 
 ## 共同基线与 R9 收口
 
@@ -49,7 +49,7 @@
 | ④ 独立 CI | `codex/r10-camera-motion-tests` | 独立 HTTP、真实 Edge、四格 checkout |
 | ⑤ 独立审查 | `agent/review-r10-camera-motion` | 只读预审及同候选独立报告 |
 
-## CAM1–CAM7 待冻结验收
+## CAM1–CAM7 验收
 
 | 编号 | 验收 |
 | --- | --- |
@@ -65,7 +65,7 @@
 
 | 项目 | 证据 |
 | --- | --- |
-| 冻结契约 | 待签收 |
+| 冻结契约 | `385be057edcab5bc58009fc304591a2aeea291e3` §1–8 · [契约](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/385be057edcab5bc58009fc304591a2aeea291e3/docs/technical/camera-motion-authoring-r10.md) |
 | 实践 | 待交付 |
 | 独立测试 | 待交付 |
 | 整合候选 | 待交付 |
@@ -85,3 +85,24 @@ Windows/Ubuntu × Python 3.11/3.12、真实 Edge 和独立审查。生产返工�
 R9 三项补充证据已一次性纳入共同基线。原会话交接接口返回参数错误，改由独立代理执行
 文档、预审与测试准备，实践在契约签收后开始，避免再次等待历史成果。
 
+
+## 契约签收与独立预审
+
+策划正式签收文档提交 `385be057edcab5bc58009fc304591a2aeea291e3` §1–8，
+以精确 SHA 为准，其内 DRAFT 保留历史起草记录。统一 `preview-edit-camera`、
+operation=create/add/edit、kind=camera-motion 及显式确认取消。普通旧 `track-keyframe`
+对 Camera 返回 400，引导新预览。其它旧数值入口保留。真实 Phase 1 的四条 Camera 都为
+ObservedCameraTrack，直接旧改值会保留失真 provenance，R10 阻断该入口。Phase 1
+非 Camera 既有数值与锚定行为保持。
+
+预审实证普通空场景含两条 linear Camera 轨，scale [0:8e154,100:1]、position.x
+[0:0,100:1]，tick 100 改 position.x 为 8e154 时当前和端点有限，但内部 tick
+25/50/75 平移项为负无穷。四通道共用 preview/accept 的 Camera 六系数、所有 Group
+组合、当前 FINAL 与普通重开门禁。直接 scale 另走 R5 全工程包络；其它通道保持 R6
+路径适用性。Core 的极小正 scale、角度、Fraction 插值语义不另设阈值。
+
+权限遵循契约 §6 三层证据。create_camera_transform_track 公开 Schema 支持、Core
+Policy 定义拒绝（400），运行时使用真实 intent 注入拒绝（403）。add_keyframe
+Core-only，set_keyframe_value 双层可配置。独立跟踪 Schema 对合法 Spec 50
+ObservedCameraTrack provenance 的普通 open 400（现有格式缺口）；后续若扩充
+Schema 需单独批准、兼容性验收和来源规则，不扩大本轮 Core 与格式范围。
