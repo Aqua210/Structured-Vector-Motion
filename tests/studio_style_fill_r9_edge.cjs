@@ -123,7 +123,7 @@ async function replay(page, url, report, fixtureName) {
   if (fixtureName === "styled-path") {
     assert.equal(opened.document.construction.operations.find((op) => op.id === "op:a-face").type,
       "CreatePath");
-    assert.match(opened.svg, /<g data-svm-entity="entity:a-face"[^>]*><path\b/);
+    assert.match(opened.svg, /<g data-svm-entity="entity:a-face"[^>]*>(?:<g[^>]*>)?<path\b/);
   }
   const addedColor = fixtureName === "demo" ? "#112233" : "none";
   const edits = [
@@ -230,6 +230,10 @@ async function replay(page, url, report, fixtureName) {
     });
   }
   assert.equal(sha(await fs.readFile(source)), report.sourceSha256);
+  if (fixtureName === "styled-path") {
+    const pathSource = path.join(repo, "examples/008-golden-d.svm.json");
+    assert.equal(sha(await fs.readFile(pathSource)), report.pathSourceSha256);
+  }
 }
 
 async function main() {
