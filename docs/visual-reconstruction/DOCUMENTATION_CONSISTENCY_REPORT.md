@@ -1,10 +1,20 @@
 # SVM-DOC-001 · 仓库文档一致性报告
 
-2026-12-02 · DOCUMENTATION 草案。基线为本地 `main` 的 `7c1cde91e04c21691c9e10f300cf416f8da1970a`，跟踪 `origin/main`。任务开始时工作区干净。以实际源码、测试断言及样例对照文档。已有 [A 领域总览](../program/DOMAIN_A_VISUAL_STRUCTURE.md)、[工程能力基线](../program/CAPABILITY_BASELINE_MATRIX.md)及[跨域契约](../program/CROSS_DOMAIN_INTERFACE_CONTRACT.md)继续作为项目入口，DOC-001 补充可追溯的 A 专题说明。
+2026-12-21 · A 域专题参考草案。先读[能力矩阵](VISUAL_RECONSTRUCTION_CAPABILITY_MATRIX.md)了解可用范围，再按[可编辑形状](EDITABLE_SHAPE_SPEC.md)核对操作入口。公共交接尚待决策的内容列在[接口缺口](INTERFACE_GAP_REPORT.md)。
+
+## 版本与适用范围
+
+| 阶段 | 依据 | 可以得出的结论 |
+| --- | --- | --- |
+| 2026-12-02 历史调查 | DOC-001 `7c1cde9`、[DOC-002 矩阵](../program/CAPABILITY_BASELINE_MATRIX.md) `aae591d` | 仅说明当时的调查，工作区状态不外推。 |
+| PR #20 原始版本 | 基线 `51dabfdcded91570ebb1321e0c653d48cffa037a`，提交 `2614266c369584167d348235f73a101bc7870692` | 原始差异仅含本目录八份文档。原先的 Group 建轨说明与主线不符。 |
+| 本次复核 | 上游 `c7b765dab74e312d2ca271a5f540283bd409b6fc`，合入原始 PR 后的本地基线 `a40496fd2a7d3b85c31aa254389f9e36f71e442d` | 下文按此版本的源码、示例及 Schema 核对。最终文档提交和执行日志在配套 PR 说明中标识。 |
+
+DOC-001 由文档线维护，各领域核对实现，仓库维护者审查接收。文件名中的 SPEC 表示专题说明。DOC-002 的 [A 域总览](../program/DOMAIN_A_VISUAL_STRUCTURE.md)、[跨域契约](../program/CROSS_DOMAIN_INTERFACE_CONTRACT.md)与[门禁草案](../program/SVM_QUALITY_GATES.md)由策划线组织评审。依[现行规则](../../AGENTS.md#program-scope-and-priorities)，路线图须经策划负责人明确批准后才生效。此前沿用已冻结规范与已批准的验收条件。正式 Schema 约束通用文件校验，测试说明实际行为。两者冲突时记录差异，交维护者与策划负责人处理，专题文档无权修改门槛。
 
 ## DOC-01 · Sources of truth
 
-AGENTS 的列表序号与 Spec 文件编号不同。列表覆盖 Spec 00、01、05–44，其中编号 25 有两份规范。Spec 02、03、04 虽存在，也未列在该段。Spec 04 开头明确引用 Spec 52，对固定原点 Group 组合、显式绑定、预览纯度、原子接受和旧位移证据给出覆盖说明。Spec 52 有独立测试，运动采样语义仍取既有版本。[AGENTS.md#sources-of-truth](../../AGENTS.md#sources-of-truth) · [spec/02-document-format-v0.1.md](../../spec/02-document-format-v0.1.md) · [spec/03-adapter-proposal-boundary.md](../../spec/03-adapter-proposal-boundary.md) · [spec/04-invariant-coverage.md](../../spec/04-invariant-coverage.md)
+对照原 PR 和当前主线的 [Sources of truth](../../AGENTS.md#sources-of-truth)，逐项核对 45 条路径。其中 43 项指向 Spec 00、01、05–44（编号 25 有两份），另两项为示例和测试。`spec/` 共 64 份 Markdown。未列入这段索引的 21 份为 [02](../../spec/02-document-format-v0.1.md)、[03](../../spec/03-adapter-proposal-boundary.md)、[04](../../spec/04-invariant-coverage.md) 和 45–62。索引只描述入口，约束范围取决于各规范自身的状态与适用对象。例如 Spec 04 直接引用 Spec 52 的固定原点组合与原子接受覆盖。下表给出查阅入口，测试链接本身不代表本次执行。
 
 | Spec | 内容 | 在仓库 | 列于 Sources of truth | 可执行依据 |
 | --- | --- | --- | --- | --- |
@@ -16,8 +26,18 @@ AGENTS 的列表序号与 Spec 文件编号不同。列表覆盖 Spec 00、01、
 | [spec/50-observed-camera-tracks.md](../../spec/50-observed-camera-tracks.md) | 已验证 Camera Track 作者化 | 是 | 否 | [tests/test_observed_camera_tracks.py](../../tests/test_observed_camera_tracks.py) |
 | [spec/51-shared-camera-multi-object-recovery.md](../../spec/51-shared-camera-multi-object-recovery.md) | 共享相机多目标恢复 | 是 | 否 | [tests/test_shared_camera_multi_object_recovery.py](../../tests/test_shared_camera_multi_object_recovery.py) |
 | [spec/52-geometry-correct-translation-authoring.md](../../spec/52-geometry-correct-translation-authoring.md) | 固定枢轴下正确的 Group 位移 | 是 | 否 | [tests/test_geometry_correct_translation.py](../../tests/test_geometry_correct_translation.py) |
+| [spec/53-repeated-frame-observation-occurrences.md](../../spec/53-repeated-frame-observation-occurrences.md) | 重复帧 occurrence 身份，SVG 生产者规范 | 是 | 否 | [tests/test_repeated_frame_occurrences.py](../../tests/test_repeated_frame_occurrences.py) |
+| [spec/54-multi-anchor-camera-consensus.md](../../spec/54-multi-anchor-camera-consensus.md) | 多锚点相机共识，证据扩展规范 | 是 | 否 | [tests/test_camera_consensus.py](../../tests/test_camera_consensus.py) |
+| [spec/55-conservative-sparse-observations.md](../../spec/55-conservative-sparse-observations.md) | 显式单缺口，受限恢复规范 | 是 | 否 | [tests/test_sparse_observation_recovery.py](../../tests/test_sparse_observation_recovery.py) |
+| [spec/56-controlled-raster-observations.md](../../spec/56-controlled-raster-observations.md) | 受控光栅观测，输入契约 | 是 | 否 | [tests/test_raster_geometry_observations.py](../../tests/test_raster_geometry_observations.py) |
+| [spec/57-controlled-raster-camera-recovery.md](../../spec/57-controlled-raster-camera-recovery.md) | 受控光栅相机恢复，实测证据扩展 | 是 | 否 | [tests/test_raster_camera_recovery.py](../../tests/test_raster_camera_recovery.py) |
+| [spec/58-explicit-multi-object-raster-recovery.md](../../spec/58-explicit-multi-object-raster-recovery.md) | 多对象光栅恢复，集成验收契约 | 是 | 否 | [tests/test_multi_object_raster_recovery.py](../../tests/test_multi_object_raster_recovery.py) |
+| [spec/59-deterministic-video-frame-ingestion.md](../../spec/59-deterministic-video-frame-ingestion.md) | 视频摄取，受限输入与证据契约 | 是 | 否 | [tests/test_video_ingestion.py](../../tests/test_video_ingestion.py) |
+| [spec/60-phase1-d1-freeze.md](../../spec/60-phase1-d1-freeze.md) | 阶段一 D1 冻结记录 | 是 | 否 | [tests/test_phase1_demo.py](../../tests/test_phase1_demo.py) |
+| [spec/61-r2-multi-gap-sparse-evidence.md](../../spec/61-r2-multi-gap-sparse-evidence.md) | 配置缺口数量的多间隔证据规范 | 是 | 否 | [tests/test_multi_gap_sparse_evidence.py](../../tests/test_multi_gap_sparse_evidence.py) |
+| [spec/62-keyframe-candidate-inference.md](../../spec/62-keyframe-candidate-inference.md) | 关键帧候选推断，仅证据规范 | 是 | 否 | [tests/test_keyframe_candidate_inference.py](../../tests/test_keyframe_candidate_inference.py) |
 
-AGENTS 的正文还未把 Spec 53–62 纳入 Sources of truth。其历史路线称重追踪匹配器为 v0.2，当前规范与实现固定为 `svm-multifeature-greedy@0.3`。建议把 45–52 纳入有针对性的规范索引，并按子系统登记相关后续 Spec。与 [DOC-002 AGENTS 提案](../program/AGENTS_UPDATE_PROPOSAL.md)一并评审，保留历史描述和现行规范的区分。[AGENTS.md#near-term-roadmap](../../AGENTS.md#near-term-roadmap) · [spec/15-entity-reconciliation.md#matching-v03](../../spec/15-entity-reconciliation.md#matching-v03) · [svm/adapters/bitmap_reconcile.py](../../svm/adapters/bitmap_reconcile.py)
+建议只增设三个分组入口，分别导向 45–52 的运动作者化、53–60 的观测与受控视频、61–62 的稀疏证据与关键帧推断。保留[历史路线](../../AGENTS.md#existing-core-roadmap)中的 v0.2 记录。当前重追踪按 [Spec 15](../../spec/15-entity-reconciliation.md#matching-v03) 和 [匹配实现](../../svm/adapters/bitmap_reconcile.py) 使用 `svm-multifeature-greedy@0.3`。本次未改动治理文件。
 
 ## README 与当前入口
 
@@ -33,10 +53,22 @@ AGENTS 的正文还未把 Spec 53–62 纳入 Sources of truth。其历史路线
 ## Schema、示例与既有文档
 
 - Document Format v0.1 对当前参考实现给出规范，同时仍是公开冻结前的开发草案。Schema 已有 `structural_relations`、`temporal_identities`、`motion_target_bindings` 等接受后记录。视频与分析工件采用各适配器的独立契约。DOC-001 的建议接口需独立评审。[README.md](../../README.md) · [spec/02-document-format-v0.1.md](../../spec/02-document-format-v0.1.md) · [schema/svm-document-v0.1.schema.json](../../schema/svm-document-v0.1.schema.json)
-- 受控 D1 与通用 JSON Schema 有可验证差异。将本地已存在的 D1 recovered Document（规范化 SHA-256 为 `e18a3af9054161a3c72b021df2e81522bde428543425dd256944b469bf42484a`，与 Spec 60 冻结记录一致）交给仓库 Schema 的 Draft 2020-12 校验器，发现旋转、缩放、Camera Track provenance 与该 Schema 的 translation 专用形状不符，另有两条 Entity 缺 Schema 必填的 `name`。Studio 支持经快照验证的 D1 比较入口，CLI 通用文件入口先走 Schema。另用等结构的内存字段探针确认 Spec 62 `KeyframeCandidateTrack` 的类型和作者化版本也被 Schema 拒绝，而运行时明确识别该类型。建议在兼容任务中集中处理，保持运行时验证与通用互换的能力说明区分。[Spec 60](../../spec/60-phase1-d1-freeze.md) · [Spec 62](../../spec/62-keyframe-candidate-inference.md) · [Schema](../../schema/svm-document-v0.1.schema.json) · [Studio](../../svm/studio.py) · [CLI](../../svm/cli.py) · [Motion](../../svm/motion.py)
-- 039 说 OpenCV 版本不匹配只警告，当前 `_decode` 强制 wheel `4.14.0.94` 和 runtime `4.14.0`，任一不符都会抛出错误。039 的 “Nothing is inferred from pixels” 应限定为角色、选择器与绑定来自配置；轮廓和运动证据仍由像素导出。[examples/039-controlled-video-editable-svm/README.md](../../examples/039-controlled-video-editable-svm/README.md) · [svm/video_ingestion.py](../../svm/video_ingestion.py) · [svm/recovery_orchestration.py](../../svm/recovery_orchestration.py) · [spec/56-controlled-raster-observations.md](../../spec/56-controlled-raster-observations.md) · [spec/59-deterministic-video-frame-ingestion.md](../../spec/59-deterministic-video-frame-ingestion.md) · [spec/60-phase1-d1-freeze.md](../../spec/60-phase1-d1-freeze.md)
-- 项目 A 总览和矩阵记录既有范围。DOC-001 细化专题和缺口，路线仍按策划审议流程处理。示例的验证覆盖以仓库内测试和现有成果为证据。本轮执行文档校验，未重跑算法/媒体测试。配套入口见[专项矩阵](VISUAL_RECONSTRUCTION_CAPABILITY_MATRIX.md)和[接口缺口](INTERFACE_GAP_REPORT.md)。
 
-## 复核状态
+## D1
 
-本轮对源码入口、规范文本、示例和测试引用做仓库内交叉核对。当前会话没有可调用的 Trae CN DeepSeek-V4.1-Flash，指定的独立复核待策划安排。
+**冻结记录**　[Spec 60](../../spec/60-phase1-d1-freeze.md) 保存两份 Document 摘要。[回归断言](../../tests/test_phase1_demo.py) 只将 CRLF 归一化为 LF，再计算 SHA-256。下列结果只适用于 [039 配置](../../examples/039-controlled-video-editable-svm/config/phase1-demo.json) 的固定 AVI、显式选择与绑定。
+
+**本次实测**　在仓库根目录执行 `python -m svm demo-phase1 --output-directory build/doc001-d1`，使用此前不存在的输出目录。读取 `documents/` 下两份文件，各有 12 条轨道，两份摘要都与冻结记录一致。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| recovered.svm.json | `e18a3af9054161a3c72b021df2e81522bde428543425dd256944b469bf42484a` |
+| edited.svm.json | `53871073fbf8507c52861731e4b2b812e471472027f613beef5493dc815343e1` |
+
+**通用校验差异**　用 `jsonschema.Draft202012Validator` 加载[仓库 Schema](../../schema/svm-document-v0.1.schema.json)，对上表第一份文件逐条收集 `iter_errors`。共 26 条诊断，涉及两处 Entity 与八条轨道。`/entities/3` 和 `/entities/5` 各缺一个 `name`。轨道索引 2–7、10、11 的 provenance 产生 8 条类型约束、8 条作者化标识枚举、4 条额外属性和 4 条必填属性诊断。专用恢复成功不代表通用 Schema 校验通过。本次没有放宽 Schema。对 [Spec 62](../../spec/62-keyframe-candidate-inference.md) 候选的通用互换能力仍待独立核验。
+
+**解码策略**　[039 说明](../../examples/039-controlled-video-editable-svm/README.md) 提到版本差异只警告。[实际解码入口](../../svm/video_ingestion.py) 的 `_decode` 会同时检查 wheel `opencv-python-headless==4.14.0.94` 和运行时 `cv2.__version__ == "4.14.0"`。在测试进程中分别替换版本读数，两种失配都触发 `VideoIngestionError`。这是对拒绝逻辑的实测，未安装其他版本比较解码质量。配置指定角色、选择器和绑定，[观测与恢复](../../svm/recovery_orchestration.py) 仍使用像素证据。
+
+## 复核边界
+
+[Studio Inspector](../../editor/studio/studio.js) 仅对 Group 展示建轨表单。[服务端动作](../../svm/studio.py) 将 Group 预览和已有数值键改值分开处理。用本次 D1 输出打开对照，在相机 position.x 轨道分别请求 tick 11 与 12 改值。前者没有键，服务端拒绝并保留原 Revision，后者成功且没有新增键。具体位置和 R5–R9 限制见[入口表](EDITABLE_SHAPE_SPEC.md)。本轮覆盖本地专项测试、D1、静态索引和相对链接核验。未执行浏览器交互验收、Windows 复跑、全仓 CI 或跨域集成，未变更源码和接口。

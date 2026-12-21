@@ -2,6 +2,8 @@
 
 SVM-DOC-001 · 专题草案。前后景的语义由生产者 profile 或标注明确给出。阈值前景是二值判定，LayerD 的背景/提取顺序来自上游结果，POP 的覆盖关系定义在已接受的 Render Stack 上。可交换的 A 层候选仍待单独冻结。参见[跨域契约](../program/CROSS_DOMAIN_INTERFACE_CONTRACT.md)。
 
+表中适配器从冻结的研究输出快照开始。验证导入时，分别检查可渲染形状、非渲染 Region 和覆盖证据，不能据此判断任意图片的前景分离质量。参见[能力矩阵](VISUAL_RECONSTRUCTION_CAPABILITY_MATRIX.md)。
+
 | 数据与来源 | 记录内容 | 接受后含义 |
 | --- | --- | --- |
 | LayerPeeler SVG | 内容寻址源、清单、逐层 SVG、上游提交、模型/权重摘要、seed、run identity、连续 back-to-front 顺序。SVG 通过固定版本归一化和严格输入限制。 | 生成普通 Entity、Operation、Style 和 Render Stack；同一层的多形状共享版本化 `source_layer`，保持回溯，不需语义父子。 |

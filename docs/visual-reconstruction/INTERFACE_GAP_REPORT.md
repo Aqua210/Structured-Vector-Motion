@@ -1,6 +1,8 @@
 # SVM-DOC-001 · 视觉重建接口缺口
 
-2026-12-02 · 策划评审草案。以下为互通缺口和建议的验证目标。各项采用现有[跨域契约](../program/CROSS_DOMAIN_INTERFACE_CONTRACT.md)讨论，不在本轮引入公共字段或修改正式 Schema。
+SVM-DOC-001 · 专题草案。2026-12-02 为历史调查日期，本轮基线为 `c7b765d`。以下为互通缺口和建议的验证目标。各项采用现有[跨域契约](../program/CROSS_DOMAIN_INTERFACE_CONTRACT.md)讨论，不在本轮引入公共字段或修改正式 Schema。
+
+本表的优先级是讨论建议。是否生效由策划负责人依[现行治理约定](../../AGENTS.md#program-scope-and-priorities)确认。D1 的 Schema 差异见[复核证据](DOCUMENTATION_CONSISTENCY_REPORT.md#d1)。
 
 | 优先级建议 | 缺口及现有依据 | 拟由策划决定及验证 |
 | --- | --- | --- |

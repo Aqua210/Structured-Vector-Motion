@@ -2,6 +2,8 @@
 
 SVM-DOC-001 · 专题草案。A 交付单帧空间观测，B 管理跨帧身份与运动。版别、交换字段和权限以[项目跨域契约](../program/CROSS_DOMAIN_INTERFACE_CONTRACT.md)的后续批准为准。
 
+复核时应分别记录 D1 专用加载与通用 Schema 校验的结果。两份快照与冻结摘要相符，通用校验仍报告差异。详见[实测和复现步骤](DOCUMENTATION_CONSISTENCY_REPORT.md#d1)。
+
 ```text
 AVI ReferenceArtifact → S11D ingest → PNG Frame Artifact + occurrence manifest
                      → OpenCV Frame Mask / analysis → 显式选择成分

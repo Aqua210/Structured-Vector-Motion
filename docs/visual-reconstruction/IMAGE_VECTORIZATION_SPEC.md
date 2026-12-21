@@ -2,6 +2,8 @@
 
 SVM-DOC-001 · 专题草案。此处记录 Golden D–G 支持范围，模型、算法和公共接口以对应规范为准。
 
+区分三个入口。描摹从不透明 PNG 生成路径，POP 需要已给定的前缀及续写快照，受控光栅观测需要显式选区。三者的输出不能互换。详见[能力矩阵](VISUAL_RECONSTRUCTION_CAPABILITY_MATRIX.md)。
+
 ```text
 Raster → PNG ReferenceArtifact → Bitmap Trace → Proposal
        → 显式接受至 Revision → CreatePath → PathToPolygon

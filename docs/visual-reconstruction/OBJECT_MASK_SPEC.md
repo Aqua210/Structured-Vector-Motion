@@ -2,6 +2,8 @@
 
 SVM-DOC-001 · 专题草案。记录受控灰度分析、证据提升及结构关系的边界。
 
+同一像素内容可复用，但每次出现仍需按来源和 tick 区分。单帧 Mask 无权决定跨帧身份或 C 域修复写入范围。参见[帧与观测的联接](INTERFACE_GAP_REPORT.md)和 [Spec 53 的 SVG occurrence 规则](../../spec/53-repeated-frame-observation-occurrences.md)。
+
 ```text
 Gray8 PNG ReferenceArtifact → threshold/polarity → Binary Mask Artifact
                              → 8-connected components → analysis JSON / Structural Candidates
