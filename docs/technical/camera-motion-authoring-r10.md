@@ -142,7 +142,7 @@ Revision、文档、DAG、Runtime、历史路径和原活动候选；解除故�
 一次。按所有已记录 Keyframe 及基础值验证有效数值域，端点钳制与 Core exact
 Fraction 插值无超调。安全判定覆盖所有时间区间及首尾保持，不依赖少数取样或仅当前
 tick 的成功渲染。scale 全时域严格为正，四通道必须有有限的可计算取值与有限矩阵。
-应保留 Core 的数值规范化、角度及插值语义，不修改 evaluator 或 SVG 数字语义。
+应保留 Core 的数值规范化、角度及插值语义，不修改 evaluator 或 SVG 数字语义。`Fraction` 精确插值不会因相反有限端点之间的浮点差值而溢出；不为旋转新增人为角度上限，已有极端有限度数 `1.7e308` 可计算弧度与三角函数。允许存储严格正的极小 scale，例如 `1e-13`，按既有 Scene 数值规则绝对值小于 `1e-12` 的系数可归零；有限 SVG 不附加强制可逆或任意最小 scale 要求。
 
 复用 R6 `studio_scale` 的保守向上包络和有限运算，Camera 自身（即使没有 Group、
 没有渲染实体）所有六个系数必须有限并覆盖 Scene/SVG 序列化的舍入。Camera 矩阵
@@ -163,7 +163,7 @@ Group、Camera、stroke 和取景范围证明，满足 `_fit` 的宽高、paddin
 再以当前 viewBox 准备确认/预览的实际取样与响应。显式 Camera matrix finite 检查
 不能借由有无 Entity 绕过。遇极端有限数在当前 tick 能渲染却在另一区间矩阵、
 移动或重开时溢出，应在接受之前拒绝，保留全部既有状态。合法常规数值照常创建、补键
-和改值。验收覆盖 Camera 本身位置与 scale 乘积、已有 Group 与新增 Camera 的合成
+和改值。具体中间时间反例使用普通空场景 identity Camera，已有 linear scale 键 `0:8e154, 100:1`，position.x 键 `0:0, 100:1`。在 tick 100 改 position.x 为 `8e154`，起止两帧均有限，但 tick 25/50/75 平移项可为负无穷，必须在预览及接受门禁拒绝；该用例直接验证空场景和区间内溢出。验收覆盖 Camera 本身位置与 scale 乘积、已有 Group 与新增 Camera 的合成
 乘积/平移溢出、极端相反端点的插值区间、正常大但有限值和正 scale，拒绝非正 scale。
 [已有 R5/R6 数值包络](../../svm/studio_scale.py) · [Scene 相机变换](../../svm/scene.py) · [Studio 正常开档](../../svm/studio.py)
 
@@ -208,8 +208,8 @@ Adapter 入口及 `VerifyObservedCameraTracksSourceChange` 的完整证据绑定
 对 Camera 数值轨一律返回 400，提示使用新预览入口，避免直接接受绕过门禁。其它 Track
 的既有 `track-keyframe` 行为、Group/Style、旧锚定和片段独立状态均保持。
 
-Phase 1 实际受控视频对照拒绝新三种 operation 400，维持原允许的 legacy 数值改值、
-旧锚定及受控来源校验；来源型 Camera Track 不得由旧改值修改。C R1-002 继续 DRAFT，
+Phase 1 实际受控视频对照拒绝新三种 operation 400，维持原允许的非 Camera legacy 数值改值、
+旧锚定及受控来源校验；来源型 Camera Track 不得由旧改值修改。真实 Phase 1 上四条 Camera Track 均为 ObservedCameraTrack，旧 `track-keyframe` 对它们也必须拒绝且保持 provenance；普通 Schema 来源限制使用独立合法 S9C 产出复现，不用 Phase 1 的其他 Schema 不兼容记录替代。C R1-002 继续 DRAFT，
 G1 与 Phase 1 D1 分开验收。任何受控路径不扩张普通编辑权限。
 
 保存读取已接受 `state.document`，正式导出读取已接受当前 FINAL `state.svg`。
