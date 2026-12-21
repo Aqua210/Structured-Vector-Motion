@@ -1,6 +1,6 @@
 # SVM R10 · Studio Camera Motion 创作策划
 
-状态：契约已签收，实践与 CI 独立开发。
+状态：首候选已发布，同 SHA 验收中。
 
 ## 共同基线与 R9 收口
 
@@ -66,10 +66,10 @@
 | 项目 | 证据 |
 | --- | --- |
 | 冻结契约 | `385be057edcab5bc58009fc304591a2aeea291e3` §1–8 · [契约](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/385be057edcab5bc58009fc304591a2aeea291e3/docs/technical/camera-motion-authoring-r10.md) |
-| 实践 | 待交付 |
-| 独立测试 | 待交付 |
-| 整合候选 | 待交付 |
-| 独立审查 | 只读预审中 |
+| 实践 | `1603f17087372d363579ef138f370caf22627c91` |
+| 独立测试 | `0a675e42ae6394bfb40009c96845362f635721b5` |
+| 整合候选 | `81232f34263a6450422e8ca9b300e3ae5c2c5290` · [候选四格 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50831561946) |
+| 独立审查 | 同候选审查中 |
 | 上游发布 | 待完整门禁 |
 
 ## 集成与发布
@@ -106,3 +106,14 @@ Policy 定义拒绝（400），运行时使用真实 intent 注入拒绝（403�
 Core-only，set_keyframe_value 双层可配置。独立跟踪 Schema 对合法 Spec 50
 ObservedCameraTrack provenance 的普通 open 400（现有格式缺口）；后续若扩充
 Schema 需单独批准、兼容性验收和来源规则，不扩大本轮 Core 与格式范围。
+
+## 首候选交付
+
+实践 `1603f17087372d363579ef138f370caf22627c91` 限四个 Studio 生产文件，
+独立测试 `0a675e42ae6394bfb40009c96845362f635721b5` 为四个测试/复现文件。
+两者共同基线一致。实践分支临时整合通过独立 HTTP 16 项、Edge 44 项界面操作和
+17 份重开样本、Group 93 项、R9 16 项和 Studio 7 项回归及静态检查。
+整合候选 `81232f34263a6450422e8ca9b300e3ae5c2c5290` 同时包含两者、冻结契约
+及策划签收；Core、Schema、Spec、Demo、CI 配置与共同基线完全一致。候选 SHA
+已同步交 CI 和审查。独立 CI 先完成同候选 HTTP 16/16、Edge 44 项操作和 17 对
+固定取景 FINAL SVG 重开逐字节一致，无浏览器错误。完整门禁继续等待。
