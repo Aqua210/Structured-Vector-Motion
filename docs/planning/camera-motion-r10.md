@@ -1,0 +1,87 @@
+# SVM R10 · Studio Camera Motion 创作策划
+
+状态：契约协调中。
+
+## 共同基线与 R9 收口
+
+| 对象 | 完整 SHA / 证据 |
+| --- | --- |
+| 正式上游 main | `c7b765dab74e312d2ca271a5f540283bd409b6fc` |
+| R9 补充测试 | `b2712cfe527ad81cf57d457cb2da138ad980070e` · [CI #330](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50733021296) |
+| R9 策划归档 | `96a88c63ed365a8a0b1946fe245295ac1c330eae` |
+| R9 审查归档 | `2187caf4706b93d1c1af07df31226427e6890f8d` |
+| 五线共同派工基线 | `41d56a3fafcf3248d0b2e911b06d884e762dbbe5`（已发布集成分支） |
+
+三项成果依次保留原提交，通过普通 merge 汇入从固定 main 创建的集成分支。
+固定 main 到共同基线的差异核对为：
+
+- `tests/studio_style_fill_r9.md`、`tests/studio_style_fill_r9_edge.cjs`、`tests/test_studio_style_fill_r9.py`
+- `docs/planning/style-fill-r9.md`、`docs/reviews/r9-style-fill-bb00463.md`
+
+没有生产代码差异。CI #330 四格逐一核对实际 checkout 均为补测 SHA，
+每格 627 项 unittest 加 7 项 Armor 通过。共同基线本机独立复跑 16 项 HTTP、
+真实 Edge 44 项操作、18 对固定 viewBox FINAL SVG 样本保存重开逐字节一致，
+浏览器错误为零。工作树干净，`git diff --check` 通过。
+
+## 范围和依赖
+
+- [Spec 34](../../spec/34-camera-motion.md) 的 Camera position.x/y、rotation_degrees、
+  scale，以及 linear/ease-in-out、外层 world-to-view 仿射。保留已有静态 Camera。
+- [Spec 50](../../spec/50-observed-camera-tracks.md) 的来源绑定四轨。普通作者入口须
+  保护可信 ObservedCameraTrack，保留已发布受控来源工作流。
+- 依 [R8](../technical/style-opacity-authoring-r8.md) 和 [R9](../technical/style-fill-authoring-r9.md)
+  普通 Proposal、独立 Runtime、一个活动预览、显式接受的既有架构。单个
+  DocumentEditorSession，Core Change Authority、Revision 与 Motion 路径复用。
+- 以 [Demo 003](../../demo/003-camera-punch/) 及其确定性派生夹具覆盖四通道。
+  保留 Demo 001–004、R5 Scale 门禁、R6/R7 Group、R8/R9 Style。
+- [Studio 数值安全](../../svm/studio_scale.py) 的 R5 全场景和 R6 仿射证明为现有依赖。
+  Camera 作用于全场景，必须同时考虑位置、旋转、正 scale、平移系数与 Group 组合。
+- A、B、C 独立验收。C R1-002 继续 DRAFT，G1、Phase 1 D1 各自门禁。
+  Motion 第一优先级。关键帧移动删除与新增插值安排后续。
+
+## 五线与交付
+
+| 职责 | 分支 | 门禁 |
+| --- | --- | --- |
+| ① 策划与集成 | `agent/planning-r10-camera-motion`、`codex/r10-camera-motion-integration` | 契约签收、候选 SHA、最终发布 |
+| ② 文档 | `agent/docs-r10-camera-motion-contract` | Camera 命令、来源与数值安全契约 |
+| ③ 实践 | `codex/r10-camera-motion` | Studio HTTP、Session、Inspector 及安全实现 |
+| ④ 独立 CI | `codex/r10-camera-motion-tests` | 独立 HTTP、真实 Edge、四格 checkout |
+| ⑤ 独立审查 | `agent/review-r10-camera-motion` | 只读预审及同候选独立报告 |
+
+## CAM1–CAM7 待冻结验收
+
+| 编号 | 验收 |
+| --- | --- |
+| CAM1 | 四通道建轨及 tick 0 首帧原子，默认基础 Camera 值，合法插值与 timebase，Camera v0.6，稳定 ID |
+| CAM2 | 非零空 tick 补键、已有键改值含 tick 0，端点/中间插值和末键保持，原 Track/Keyframe/tick/其它通道一致 |
+| CAM3 | Camera 与全部相关 Group 的全时间渲染安全，非正或溢出 scale、位置/旋转及组合溢出拒绝，普通重开、真实正例 |
+| CAM4 | 请求和真实 Policy，Schema 与 Core-only、注入拒绝分离，ObservedCameraTrack 来源及旧路由兼容 |
+| CAM5 | 候选置换、显式接受/取消、过期、并发、失败原态重试、Undo/Redo |
+| CAM6 | Edge 四通道实际操作，播放头移动后接受，活动预览保存与 FINAL 导出、重开固定取景字节等价 |
+| CAM7 | Group、Opacity、Fill、Phase 1、旧数值路由与 Golden 回归，独立 C 门禁保留 |
+
+## SHA 台账
+
+| 项目 | 证据 |
+| --- | --- |
+| 冻结契约 | 待签收 |
+| 实践 | 待交付 |
+| 独立测试 | 待交付 |
+| 整合候选 | 待交付 |
+| 独立审查 | 只读预审中 |
+| 上游发布 | 待完整门禁 |
+
+## 集成与发布
+
+签收完整冻结契约后，实践与独立 CI 同步开发；在同一候选 SHA 运行四格
+Windows/Ubuntu × Python 3.11/3.12、真实 Edge 和独立审查。生产返工形成新候选，
+重新运行受影响门禁。候选通过后在刷新且干净的本地 main 汇入候选、独立审查报告及
+策划签收，核对候选至发布版本差异仅为这些文档，完成最终全量检查和正常非强制直推。
+核对远端 SHA、四格实际 checkout 与 CI 结论后标记 RELEASED，保留全部分支。
+
+## 流程观察（持续记录）
+
+R9 三项补充证据已一次性纳入共同基线。原会话交接接口返回参数错误，改由独立代理执行
+文档、预审与测试准备，实践在契约签收后开始，避免再次等待历史成果。
+
