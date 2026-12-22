@@ -1,6 +1,6 @@
 # SVM R10 · Studio Camera Motion 创作策划
 
-状态：契约已签收，实践与 CI 独立开发。
+状态：候选 CAM1–CAM7 已通过，发布前复验中。
 
 ## 共同基线与 R9 收口
 
@@ -66,11 +66,11 @@
 | 项目 | 证据 |
 | --- | --- |
 | 冻结契约 | `385be057edcab5bc58009fc304591a2aeea291e3` §1–8 · [契约](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/385be057edcab5bc58009fc304591a2aeea291e3/docs/technical/camera-motion-authoring-r10.md) |
-| 实践 | 待交付 |
-| 独立测试 | 待交付 |
-| 整合候选 | 待交付 |
-| 独立审查 | 只读预审中 |
-| 上游发布 | 待完整门禁 |
+| 实践 | `1603f17087372d363579ef138f370caf22627c91` |
+| 独立测试 | `0a675e42ae6394bfb40009c96845362f635721b5` |
+| 整合候选 | `81232f34263a6450422e8ca9b300e3ae5c2c5290` · [候选四格 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50831561946) |
+| 独立审查 | `64a062715cd0af774045a029754a5c6765dc36e4` · [PASS 报告](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/64a062715cd0af774045a029754a5c6765dc36e4/docs/reviews/r10-camera-motion-81232f3.md) |
+| 上游发布 | 待最终本地复验与 main CI · [最终记录](https://github.com/Gay-wushuang/Structured-Vector-Motion/blob/agent/planning-r10-camera-motion/docs/planning/camera-motion-r10.md) |
 
 ## 集成与发布
 
@@ -106,3 +106,31 @@ Policy 定义拒绝（400），运行时使用真实 intent 注入拒绝（403�
 Core-only，set_keyframe_value 双层可配置。独立跟踪 Schema 对合法 Spec 50
 ObservedCameraTrack provenance 的普通 open 400（现有格式缺口）；后续若扩充
 Schema 需单独批准、兼容性验收和来源规则，不扩大本轮 Core 与格式范围。
+
+## 首候选交付
+
+实践 `1603f17087372d363579ef138f370caf22627c91` 限四个 Studio 生产文件，
+独立测试 `0a675e42ae6394bfb40009c96845362f635721b5` 为四个测试/复现文件。
+两者共同基线一致。实践分支临时整合通过独立 HTTP 16 项、Edge 44 项界面操作和
+17 份重开样本、Group 93 项、R9 16 项和 Studio 7 项回归及静态检查。
+整合候选 `81232f34263a6450422e8ca9b300e3ae5c2c5290` 同时包含两者、冻结契约
+及策划签收；Core、Schema、Spec、Demo、CI 配置与共同基线完全一致。候选 SHA
+已同步交 CI 和审查。独立 CI 先完成同候选 HTTP 16/16、Edge 44 项操作和 17 对
+固定取景 FINAL SVG 重开逐字节一致，无浏览器错误。完整门禁继续等待。
+
+## 候选门禁正式签收
+
+共同基线的额外 [四格 CI](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50829272319)
+实测 checkout 全部为 `41d56a3fafcf3248d0b2e911b06d884e762dbbe5`，每格 627+7。
+
+首候选无需生产返工。独立 CI 16 项 HTTP 与真实 Edge 44 次操作、17 对固定 FINAL
+重开全部通过；同候选四格 Actions 每格实际 checkout `81232f34263a6450422e8ca9b300e3ae5c2c5290`，
+643 项 unittest、7 项 Armor，全部成功。[候选四格](https://github.com/Gay-wushuang/Structured-Vector-Motion/actions/runs/50831561946)
+
+独立审查报告 `64a062715cd0af774045a029754a5c6765dc36e4` 唯一父提交为同候选，
+CAM1–CAM7 PASS，无阻断。121 项专项、28 项补验、7 项 Armor 及两套 Edge 通过；
+独立追加 44 组真实 SVG DOM 矩阵、12 个前后展示切换、17 对重开样本全部一致。
+策划正式签收以上证据。在刷新并核对上游 SHA 后，干净本地 main 汇入候选、审查报告
+与策划签收，确认相较候选仅两份文档差异，执行最终全量、静态、CLI、真实 Edge 复验。
+
+后续发布 SHA、main CI 与流程复盘登记于策划分支的最终记录。
