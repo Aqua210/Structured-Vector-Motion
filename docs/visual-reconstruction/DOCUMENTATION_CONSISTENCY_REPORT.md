@@ -1,6 +1,6 @@
 # SVM-DOC-001 · 仓库文档一致性报告
 
-2026-12-21 · A 域专题参考草案。先读[能力矩阵](VISUAL_RECONSTRUCTION_CAPABILITY_MATRIX.md)了解可用范围，再按[可编辑形状](EDITABLE_SHAPE_SPEC.md)核对操作入口。公共交接尚待决策的内容列在[接口缺口](INTERFACE_GAP_REPORT.md)。
+2026-12-23 · A 域专题参考草案。先读[能力矩阵](VISUAL_RECONSTRUCTION_CAPABILITY_MATRIX.md)了解可用范围，再按[可编辑形状](EDITABLE_SHAPE_SPEC.md)核对操作入口。公共交接尚待决策的内容列在[接口缺口](INTERFACE_GAP_REPORT.md)。
 
 ## 版本与适用范围
 
@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | 2026-12-02 历史调查 | DOC-001 `7c1cde9`、[DOC-002 矩阵](../program/CAPABILITY_BASELINE_MATRIX.md) `aae591d` | 仅说明当时的调查，工作区状态不外推。 |
 | PR #20 原始版本 | 基线 `51dabfdcded91570ebb1321e0c653d48cffa037a`，提交 `2614266c369584167d348235f73a101bc7870692` | 原始差异仅含本目录八份文档。原先的 Group 建轨说明与主线不符。 |
-| 本次复核 | 上游 `c7b765dab74e312d2ca271a5f540283bd409b6fc`，合入原始 PR 后的本地基线 `a40496fd2a7d3b85c31aa254389f9e36f71e442d` | 下文按此版本的源码、示例及 Schema 核对。最终文档提交和执行日志在配套 PR 说明中标识。 |
+| R3 历史实测 | 主线 `c7b765dab74e312d2ca271a5f540283bd409b6fc`，文档 `57df2273c6db2ecd35789531a44b4d2ccfe41a89` | 当时 D1 相机 position.x 在 tick 11 无键时拒绝改值，在 tick 12 已有键时允许改值。R10 已改变此行为。 |
+| R4 本次复核 | 主线 `489ef913b286d60b162ee613c1009a7db6f2c7d2`，同步后的文档基线 `c0d653bfeecee38be2eaf8d81e5f71ca6b2a9ecf` | 下文按 R10 复核普通工程与 D1 的相机写入权限。最终文档提交和 CI 结果见 PR #20。 |
 
 DOC-001 由文档线维护，各领域核对实现，仓库维护者审查接收。文件名中的 SPEC 表示专题说明。DOC-002 的 [A 域总览](../program/DOMAIN_A_VISUAL_STRUCTURE.md)、[跨域契约](../program/CROSS_DOMAIN_INTERFACE_CONTRACT.md)与[门禁草案](../program/SVM_QUALITY_GATES.md)由策划线组织评审。依[现行规则](../../AGENTS.md#program-scope-and-priorities)，路线图须经策划负责人明确批准后才生效。此前沿用已冻结规范与已批准的验收条件。正式 Schema 约束通用文件校验，测试说明实际行为。两者冲突时记录差异，交维护者与策划负责人处理，专题文档无权修改门槛。
 
@@ -69,6 +70,10 @@ DOC-001 由文档线维护，各领域核对实现，仓库维护者审查接收
 
 **解码策略**　[039 说明](../../examples/039-controlled-video-editable-svm/README.md) 提到版本差异只警告。[实际解码入口](../../svm/video_ingestion.py) 的 `_decode` 会同时检查 wheel `opencv-python-headless==4.14.0.94` 和运行时 `cv2.__version__ == "4.14.0"`。在测试进程中分别替换版本读数，两种失配都触发 `VideoIngestionError`。这是对拒绝逻辑的实测，未安装其他版本比较解码质量。配置指定角色、选择器和绑定，[观测与恢复](../../svm/recovery_orchestration.py) 仍使用像素证据。
 
-## 复核边界
+## Studio 相机与复核边界
 
-[Studio Inspector](../../editor/studio/studio.js) 仅对 Group 展示建轨表单。[服务端动作](../../svm/studio.py) 将 Group 预览和已有数值键改值分开处理。用本次 D1 输出打开对照，在相机 position.x 轨道分别请求 tick 11 与 12 改值。前者没有键，服务端拒绝并保留原 Revision，后者成功且没有新增键。具体位置和 R5–R9 限制见[入口表](EDITABLE_SHAPE_SPEC.md)。本轮覆盖本地专项测试、D1、静态索引和相对链接核验。未执行浏览器交互验收、Windows 复跑、全仓 CI 或跨域集成，未变更源码和接口。
+**普通工程**　[Inspector](../../editor/studio/studio.js) 为已有相机的空闲通道提供建轨表单。[服务端](../../svm/studio.py) 通过 `preview-edit-camera` 处理建轨、补键和改值。预览不写入 Document，接受建轨时首键固定在 tick 0。旧 `track-keyframe` 拒绝相机写入。用 Demo 004 调用 Studio 动作，在 tick 48 建立 position.x 轨道，首键位于 tick 0，值为 128。随后在 tick 48 补键并把值从 136 改为 142，键 ID 和时间均保持不变。具体操作见[入口表](EDITABLE_SHAPE_SPEC.md)和 [R10 契约](../technical/camera-motion-authoring-r10.md)。
+
+**D1 受控对照**　用上文产物打开 Studio，调用 `recovery` 动作，四条相机轨道的来源均为 `ObservedCameraTrack`。逐轨用 `track-keyframe` 在 tick 11 和 12 请求改值，再分别请求 `preview-edit-camera` 的 `create`、`add`、`edit`。20 次请求均被拒绝，Revision 和 Document 保持不变。以 position.x 为例，tick 12 已有键仍受来源保护。Group 位移的预览与接受另行处理。
+
+**复现与范围**　在仓库根目录执行 `python -m unittest discover -s tests -p "test_studio_camera_motion_r10.py" -v`。对照[测试文件](../../tests/test_studio_camera_motion_r10.py)中 CAM1/2 的普通相机正例、CAM4 的观测轨道保护和 CAM7 的 D1 对照。上述 20 次请求为本轮额外实测。浏览器交互和跨域集成未在本轮重验。
