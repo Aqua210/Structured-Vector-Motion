@@ -42,12 +42,23 @@ function svgFill(svg, entity) {
   return group.slice(0, group.indexOf(">")).match(/ fill="([^"]+)"/)[1];
 }
 
-async function replay(page, url, report) {
+async function replay(page, url, report, fixtureName) {
   const source = path.join(repo, "demo/002-style-rhythm/scene.svm.json");
   const raw = await fs.readFile(source);
   report.sourceSha256 = sha(raw);
   const fixture = JSON.parse(raw);
-  const work = path.join(output, "demo-002-working.svm.json");
+  const caseOutput = path.join(output, fixtureName);
+  await fs.mkdir(caseOutput, { recursive: true });
+  if (fixtureName === "styled-path") {
+    const pathSource = path.join(repo, "examples/008-golden-d.svm.json");
+    const pathBytes = await fs.readFile(pathSource);
+    report.pathSourceSha256 = sha(pathBytes);
+    const pathExample = JSON.parse(pathBytes);
+    const face = fixture.construction.operations.find((op) => op.id === "op:a-face");
+    face.type = "CreatePath";
+    face.parameters = pathExample.construction.operations.find((op) => op.type === "CreatePath").parameters;
+  }
+  const work = path.join(caseOutput, "demo-002-working.svm.json");
   await fs.writeFile(work, JSON.stringify(fixture, null, 2));
   const button = (id) => page.locator("#" + id);
 
@@ -59,7 +70,7 @@ async function replay(page, url, report) {
     const sent = response.request().postDataJSON();
     const { svg, ...preview } = state.preview || {};
     report.operations.push({
-      action: name, requestTick: sent.tick, requestRevision: sent.revision,
+      fixture: fixtureName, action: name, requestTick: sent.tick, requestRevision: sent.revision,
       status: response.status(), revision: state.revision, preview,
       previewSvgSha256: svg && sha(svg), error: state.error,
     });
@@ -91,7 +102,7 @@ async function replay(page, url, report) {
     const waiting = page.waitForEvent("download");
     await button(id).click();
     const received = await waiting;
-    const destination = path.join(output, filename);
+    const destination = path.join(caseOutput, filename);
     await received.saveAs(destination);
     return fs.readFile(destination, "utf8");
   }
@@ -102,16 +113,22 @@ async function replay(page, url, report) {
     assert.deepEqual(JSON.parse(saved), state.document);
     assert.equal(svg, state.svg);
     assert.match(svg, /data-svm-quality="FINAL"/);
-    report.downloads[label] = {
+    report.downloads[fixtureName + "/" + label] = {
       revision: state.revision, tick: state.tick, documentSha256: sha(saved), svgSha256: sha(svg),
     };
   }
 
   const opened = await clickAction("open", () => button("project-file").setInputFiles(work));
   assert.deepEqual(opened.document, fixture);
+  if (fixtureName === "styled-path") {
+    assert.equal(opened.document.construction.operations.find((op) => op.id === "op:a-face").type,
+      "CreatePath");
+    assert.match(opened.svg, /<g data-svm-entity="entity:a-face"[^>]*>(?:<g[^>]*>)?<path\b/);
+  }
+  const addedColor = fixtureName === "demo" ? "#112233" : "none";
   const edits = [
-    { operation: "create", entity: "entity:a-face", tick: 48, confirm: 72, value: "#a1B2c380" },
-    { operation: "add", entity: "entity:a-body", track: "track:a-body-fill", tick: 24, confirm: 72, value: "none", sampled: "#7C5CFC" },
+    { operation: "create", entity: "entity:a-face", tick: 24, confirm: 72, value: "#a1B2c380" },
+    { operation: "add", entity: "entity:a-body", track: "track:a-body-fill", tick: 24, confirm: 72, value: addedColor, sampled: "#7C5CFC" },
     { operation: "edit", entity: "entity:a-body", track: "track:a-body-fill", tick: 48, confirm: 72, value: "#ff6b8a80", sampled: "#FF6B8A" },
   ];
   for (const edit of edits) {
@@ -140,7 +157,7 @@ async function replay(page, url, report) {
     assert.notEqual(preview.svg, first.svg);
     assert.equal(svgFill(preview.svg, edit.entity), edit.value);
     await saveAndExport(edit.operation + "-pending", first);
-    await page.screenshot({ path: path.join(output, edit.operation + "-preview.png") });
+    await page.screenshot({ path: path.join(caseOutput, edit.operation + "-preview.png") });
     const cancelled = await clickAction("clear-preview", () => button("clear-preview").click());
     assert.deepEqual(cancelled, base);
     await saveAndExport(edit.operation + "-cancelled", cancelled);
@@ -181,7 +198,7 @@ async function replay(page, url, report) {
 
   const samples = new Map();
   const ticks = [0, 23, 24, 47, 48, 95, 96, 168, 192];
-  const expectedColors = ["#7C5CFC", "#7C5CFC", "none", "none", "#ff6b8a80", "#ff6b8a80", "#56C596", "#7C5CFC", "#7C5CFC"];
+  const expectedColors = ["#7C5CFC", "#7C5CFC", addedColor, addedColor, "#ff6b8a80", "#ff6b8a80", "#56C596", "#7C5CFC", "#7C5CFC"];
   await seek(0);
   await clickAction("fit", () => button("fit").click());
   for (const tick of ticks) {
@@ -194,7 +211,7 @@ async function replay(page, url, report) {
     samples.set(tick, state);
   }
   const reopened = await clickAction("open", () =>
-    button("project-file").setInputFiles(path.join(output, "edit-accepted.svm.json")));
+    button("project-file").setInputFiles(path.join(caseOutput, "edit-accepted.svm.json")));
   assert.deepEqual(reopened.document, samples.get(0).document);
   await clickAction("fit", () => button("fit").click());
   for (const tick of ticks) {
@@ -207,12 +224,16 @@ async function replay(page, url, report) {
     assert.deepEqual(state.viewBox, original.viewBox);
     assert.deepEqual(state.motionValues, original.motionValues);
     report.samples.push({
-      tick, viewBox: state.viewBox, accepted: original.revision, reopened: reopened.revision,
+      fixture: fixtureName, tick, viewBox: state.viewBox, accepted: original.revision, reopened: reopened.revision,
       svgSha256: sha(exported), body: state.motionValues["track:a-body-fill"],
       face: svgFill(exported, "entity:a-face"), halo: state.motionValues["track:halo-opacity"],
     });
   }
   assert.equal(sha(await fs.readFile(source)), report.sourceSha256);
+  if (fixtureName === "styled-path") {
+    const pathSource = path.join(repo, "examples/008-golden-d.svm.json");
+    assert.equal(sha(await fs.readFile(pathSource)), report.pathSourceSha256);
+  }
 }
 
 async function main() {
@@ -244,7 +265,7 @@ async function main() {
     page.on("pageerror", (error) => report.errors.push(error.message));
     await page.goto(url);
     await page.waitForFunction(() => document.querySelector("#revision").title.startsWith("revision:"));
-    await replay(page, url, report);
+    for (const fixture of ["demo", "styled-path"]) await replay(page, url, report, fixture);
     assert.deepEqual(report.errors, []);
     report.status = "PASS";
   } catch (error) {

@@ -7,11 +7,11 @@
 
 | 项目 | 独立验收路径 |
 | --- | --- |
-| F1 | 正常 open、四种颜色建轨、两条真实 Change、版本/timebase、旧文档冲突、ID 碰撞 |
-| F2 | 单一 Change 与完整 Document 对照、原始色值、实际 FINAL SVG、hold 边界、末键和首键钳制、非法输入 |
+| F1 | 正常 open、在 tick 24 或 48 预览建轨、两条真实 Change 与 tick 0 首键、版本/timebase、旧文档冲突、ID 碰撞 |
+| F2 | 单一 Change 与完整 Document 对照、原始色值、实际 FINAL SVG、#112233 补帧后逐 tick 验证 24–47、hold 边界、末键和首键钳制、非法输入 |
 | F3 | 当前/过期/消费令牌、公开 Schema、真实 Policy 与注入 Policy 分列 |
 | F4 | 原子发布、相同请求新令牌、并发、取消、Undo/Redo 和故障后重试 |
-| F5 | Edge 中三项编辑、时间轴、活动候选期间及取消后下载、固定 tick 重开 |
+| F5 | Edge 分别回放原始 Demo 002 与带 Style 的 CreatePath 工作副本，三项编辑、时间轴、活动候选期间及取消后下载、固定 tick 重开 |
 | F6 | 数值及 R8 路由、片段、实际 Phase 1 对照，完整 unittest 复跑前轮测试 |
 
 `set_keyframe_value` deny 通过公开 Studio open 装载。`add_keyframe` deny 使用 Core-valid
@@ -23,6 +23,8 @@
 在精确 checkout 的仓库根目录运行以下命令。运行浏览器时使用已安装 Edge 与
 Playwright Core，设置 `SVM_R9_EXPECT_SHA` 为完整候选、`SVM_R9_ARTIFACTS` 为独立
 工件目录。必要时通过 `SVM_R9_PYTHON` 与 `SVM_R9_PLAYWRIGHT` 指定解释器和模块。
+浏览器报告按 `fixture` 区分两套操作及样本，下载和截图分别存入 `demo/` 与
+`styled-path/`。带 Style 的 CreatePath 工作副本沿用 Demo 002 的 Entity 和 Style。
 
 ```powershell
 python tests/studio_style_fill_r9_fixtures.py
