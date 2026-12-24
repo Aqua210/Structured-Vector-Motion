@@ -16,7 +16,7 @@ from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from .adapters.svg_import import SVGImportAdapter
@@ -48,7 +48,11 @@ from .revisions import (
 )
 from .scene import EvaluatedScene, build_evaluated_scene
 from .studio_reference import DOCUMENT_ID, FRAME_PREFIX, StudioReference
-from .studio_scale import check_group_affine_envelope, check_scale_envelope
+from .studio_scale import (
+    check_camera_affine_envelope,
+    check_group_affine_envelope,
+    check_scale_envelope,
+)
 
 ASSETS = REPOSITORY_ROOT / "editor" / "studio"
 MAX_BODY = 2 * 1024 * 1024
@@ -285,6 +289,10 @@ class Studio:
     def _render(scene: EvaluatedScene, box: tuple[float, float, float, float]) -> str:
         if not all(math.isfinite(value) for value in box):
             raise ValueError("画布范围包含无效坐标")
+        if scene.camera_transform is not None and not all(
+            math.isfinite(value) for value in scene.camera_transform
+        ):
+            raise ValueError("相机变换超出可渲染范围")
         for entity in scene.entities:
             geometry = entity.geometry
             if geometry.get("kind") == "transform" and not all(
@@ -370,7 +378,19 @@ class Studio:
         return state
 
     def _check_preview_safety(self, prepared: StudioPreparedEdit) -> None:
-        if prepared.is_style_opacity_preview:
+        if prepared.is_camera_preview:
+            details = prepared.preview_details
+            assert details is not None
+            document = prepared.document
+            check_camera_affine_envelope(document)
+            opening_scene = (
+                check_scale_envelope(document, prepared.scene)
+                if details["property"] == "scale"
+                else prepared.scene(0)
+            )
+            self._render(opening_scene, _opening_box(document, opening_scene, prepared.scene))
+            return
+        if prepared.is_style_preview:
             opening_scene = prepared.scene(0)
             self._render(
                 opening_scene, _opening_box(prepared.document, opening_scene, prepared.scene)
@@ -464,10 +484,10 @@ class Studio:
             def project() -> dict[str, Any]:
                 if (
                     active is not None
-                    and active.is_style_opacity_preview
+                    and (active.is_style_preview or active.is_camera_preview)
                     and payload.keys() - {"action", "revision", "preview", "tick"}
                 ):
-                    raise ValueError("取消不透明度预览时不能改写候选")
+                    raise ValueError("取消预览时不能改写候选")
                 scene = (
                     self.session.studio_scene_for_edit(tick)
                     if active is not None and active.requires_isolated_projection
@@ -518,7 +538,11 @@ class Studio:
             )
             return self._show_preview(prepared, tick)
         if action == "preview-edit-opacity":
-            return self._preview_opacity(payload, tick)
+            return self._preview_style("opacity", payload, tick)
+        if action == "preview-edit-fill":
+            return self._preview_style("fill", payload, tick)
+        if action == "preview-edit-camera":
+            return self._preview_camera(payload, tick)
         if action == "accept-preview":
             prepared = self.session.require_studio_preview(payload.get("preview"))
             if prepared.requires_isolated_projection and payload.keys() - {
@@ -527,8 +551,10 @@ class Studio:
                 "preview",
                 "tick",
             }:
-                if prepared.is_style_opacity_preview:
-                    raise ValueError("接受不透明度预览时不能改写候选")
+                if prepared.is_style_preview:
+                    raise ValueError("接受样式预览时不能改写候选")
+                if prepared.is_camera_preview:
+                    raise ValueError("接受相机预览时不能改写候选")
                 raise ValueError("接受对象组关键帧预览时不能改写候选")
             return self._accept_edit(prepared, tick)
         if action == "recovery":
@@ -722,9 +748,11 @@ class Studio:
         )
         return self.session.prepare_studio_edit(proposal, contract)
 
-    def _preview_opacity(self, payload: dict[str, Any], tick: int) -> dict[str, Any]:
+    def _preview_style(
+        self, property_name: Literal["opacity", "fill"], payload: dict[str, Any], tick: int
+    ) -> dict[str, Any]:
         if self.comparing:
-            raise ValueError("受控视频对照模式不支持预览不透明度修改")
+            raise ValueError("受控视频对照模式不支持预览样式修改")
         operation = payload.get("operation")
         required = {"action", "revision", "operation"}
         optional: set[str] = set()
@@ -736,10 +764,34 @@ class Studio:
         elif operation == "edit":
             required.update(("track", "keyframe", "tick", "value"))
         else:
-            raise ValueError("不透明度操作必须是 create、add 或 edit")
+            raise ValueError("样式操作必须是 create、add 或 edit")
         if not required <= payload.keys() <= required | optional:
-            raise ValueError("无效的不透明度预览字段")
-        prepared = self.session.prepare_style_opacity(operation, payload, tick, ACTOR)
+            raise ValueError("无效的样式预览字段")
+        prepared = (
+            self.session.prepare_style_opacity(operation, payload, tick, ACTOR)
+            if property_name == "opacity"
+            else self.session.prepare_style_edit(property_name, operation, payload, tick, ACTOR)
+        )
+        return self._show_preview(prepared, tick)
+
+    def _preview_camera(self, payload: dict[str, Any], tick: int) -> dict[str, Any]:
+        if self.comparing:
+            raise ValueError("受控视频对照模式不支持预览相机修改")
+        operation = payload.get("operation")
+        required = {"action", "revision", "operation"}
+        optional: set[str] = set()
+        if operation == "create":
+            required.add("property")
+            optional.update(("tick", "value", "interpolation"))
+        elif operation == "add":
+            required.update(("track", "tick", "value"))
+        elif operation == "edit":
+            required.update(("track", "keyframe", "tick", "value"))
+        else:
+            raise ValueError("相机操作必须是 create、add 或 edit")
+        if not required <= payload.keys() <= required | optional:
+            raise ValueError("无效的相机预览字段")
+        prepared = self.session.prepare_camera_edit(operation, payload, tick, ACTOR)
         return self._show_preview(prepared, tick)
 
     def _preview_group_track(self, payload: dict[str, Any], tick: int) -> dict[str, Any]:
@@ -767,6 +819,10 @@ class Studio:
             track = next((item for item in tracks if item["id"] == payload["track"]), None)
             if track is None or track["value_type"] != "number":
                 raise ValueError("请选择数值轨道")
+            if track["target"].get("camera"):
+                if track.get("provenance") is not None:
+                    raise ValueError("来源相机轨道只读")
+                raise ValueError("请通过相机预览入口确认修改")
             if (
                 self.comparing
                 and track["target"].get("group")

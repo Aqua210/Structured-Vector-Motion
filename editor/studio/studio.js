@@ -275,12 +275,30 @@ function renderLayers() {
   if (!layers.length) list.append(element("p", "添加图形或导入 SVG 开始编辑。", "empty"));
 }
 
-function renderGroupTrackAuthoring(panel, groupId) {
-  const targets = state.groupTrackTargets?.[groupId] ?? {};
+function renderTransformTrackAuthoring(panel, ownerId) {
+  const camera = ownerId === cameraSelection;
+  if (camera && state.source) return;
+  let targets = state.groupTrackTargets?.[ownerId] ?? {};
+  if (camera) {
+    const base = state.document.presentation.camera;
+    if (!base) return;
+    const values = {
+      "position.x": base.position[0], "position.y": base.position[1],
+      rotation_degrees: base.rotation_degrees, scale: base.scale,
+    };
+    targets = Object.fromEntries(Object.entries(values).map(([property, value]) => [
+      property, {
+        track: tracks().find((track) =>
+          track.target.camera === "presentation" && track.target.property === property)?.id ?? null,
+        value,
+      },
+    ]));
+  }
   const available = Object.entries(targets).filter(([, target]) => target.track === null);
   if (!available.length) return;
 
   const form = element("form", "", "group-track-form");
+  if (camera) form.dataset.cameraAuthoring = "";
   form.noValidate = true;
   const channel = document.createElement("select");
   for (const [property] of available) {
@@ -303,8 +321,10 @@ function renderGroupTrackAuthoring(panel, groupId) {
     interpolation.add(new Option(name, kind));
   }
   const preview = state.preview;
-  if (preview?.kind === "group-track-create" && preview.group_id === groupId
-      && targets[preview.property]?.track === null) {
+  const creating = camera
+    ? preview?.kind === "camera-motion" && preview.operation === "create"
+    : preview?.kind === "group-track-create" && preview.group_id === ownerId;
+  if (creating && targets[preview.property]?.track === null) {
     channel.value = preview.property;
     value.value = preview.value;
     interpolation.value = preview.interpolation;
@@ -321,8 +341,9 @@ function renderGroupTrackAuthoring(panel, groupId) {
       report(property === "scale" ? "请输入大于 0 的有限缩放值" : "请输入有限的首帧值", true);
       return;
     }
-    perform("preview-create-group-track", {
-      group_id: groupId, property, value: initial, interpolation: interpolation.value,
+    const target = camera ? { operation: "create" } : { group_id: ownerId };
+    perform(camera ? "preview-edit-camera" : "preview-create-group-track", {
+      ...target, property, value: initial, interpolation: interpolation.value,
     }, "已预览新轨道");
   });
 
@@ -347,8 +368,10 @@ function renderMotionInspector(panel, owned) {
     const key = track.keyframes.find((item) => item.tick === state.tick);
     const groupTrack = track.value_type === "number"
       && groupTargets?.[track.target.property]?.track === track.id;
-    const canAdd = groupTrack && !key && state.tick > 0;
-    const canEdit = groupTrack && Boolean(key);
+    const cameraTrack = camera && !state.source && track.value_type === "number"
+      && !track.provenance;
+    const canAdd = (groupTrack || cameraTrack) && !key && state.tick > 0;
+    const canEdit = (groupTrack || cameraTrack) && Boolean(key);
     const label = trackLabel(track);
     const form = element("form", "", "field track-field");
     form.dataset.track = track.id;
@@ -359,16 +382,25 @@ function renderMotionInspector(panel, owned) {
     const candidate = state.preview;
     const showCandidateValue = candidate?.track === track.id
       && candidate.keyframe_tick === state.tick
-      && ((canAdd && candidate.kind === "group-keyframe-add")
-        || (canEdit && candidate.kind === "group-keyframe-edit" && candidate.keyframe === key.id));
+      && ((canAdd && (candidate.kind === "group-keyframe-add"
+        || (candidate.kind === "camera-motion" && candidate.operation === "add")))
+        || (canEdit && candidate.keyframe === key.id && (candidate.kind === "group-keyframe-edit"
+          || (candidate.kind === "camera-motion" && candidate.operation === "edit"))));
     const value = showCandidateValue ? candidate.value : key?.value ?? state.motionValues?.[track.id];
     input.value = value ?? "";
-    input.readOnly = track.value_type !== "number" || (!key && !canAdd);
+    input.readOnly = track.value_type !== "number" || (!key && !canAdd) || (camera && !cameraTrack);
     const caption = element("label", label);
     caption.htmlFor = input.id;
     const commit = () => {
       if (input.readOnly || !input.reportValidity() || !Number.isFinite(input.valueAsNumber)) return;
       const next = input.valueAsNumber;
+      if (cameraTrack) {
+        if (key && next === key.value) return;
+        const fields = { operation: canAdd ? "add" : "edit", track: track.id, value: next };
+        if (key) fields.keyframe = key.id;
+        perform("preview-edit-camera", fields, `已预览 Tick ${state.tick} 的 ${label} 修改`);
+        return;
+      }
       if (canAdd) {
         perform("preview-add-group-keyframe", { track: track.id, value: next },
           `已预览 Tick ${state.tick} 的 ${label} 关键帧`);
@@ -393,7 +425,8 @@ function renderMotionInspector(panel, owned) {
       event.preventDefault();
       commit();
     });
-    const title = canAdd ? `预览添加 ${label} 关键帧`
+    const title = camera && !cameraTrack ? "来源相机轨道只读"
+      : canAdd ? `预览添加 ${label} 关键帧`
       : canEdit ? `预览修改 ${label} 关键帧` : `应用 ${label} 关键帧值`;
     const save = button(key ? "◆" : "◇", title, "outline keyed", commit);
     save.disabled = input.readOnly;
@@ -401,54 +434,65 @@ function renderMotionInspector(panel, owned) {
     panel.append(form);
   }
   panel.append(element("p", owned.length
-    ? (groupTargets
-      ? "◆ 预览修改已有关键帧。◇ 在空闲的非零 Tick 预览添加关键帧。"
-      : "◆ 是已记录的关键帧，可直接更改。◇ 显示播放头处的采样值。")
+    ? (camera && state.source
+      ? "来源相机轨道只读。◇ 显示播放头处的采样值。"
+      : groupTargets || camera
+        ? "◆ 预览修改已有关键帧。◇ 在空闲的非零 Tick 预览添加关键帧。"
+        : "◆ 是已记录的关键帧，可直接更改。◇ 显示播放头处的采样值。")
     : "当前没有运动轨道。", "help"));
-  if (group) renderGroupTrackAuthoring(panel, group.id);
+  if (group || camera) renderTransformTrackAuthoring(panel, selection);
 }
 
-function renderOpacityAuthoring(panel, entityId) {
+function renderStyleAuthoring(panel, entityId, property) {
   if (state.source) return;
   const style = state.document.presentation?.styles?.find((item) => item.entity === entityId);
   if (!style) return;
+  const isFill = property === "fill";
+  const name = parameterNames[property];
+  const valueType = isFill ? "color" : "number";
   const track = tracks().find((item) =>
-    item.value_type === "number" && item.target.entity === entityId && item.target.property === "opacity");
+    item.value_type === valueType && item.target.entity === entityId && item.target.property === property);
   const key = track?.keyframes.find((item) => item.tick === state.tick);
   const operation = track ? (key ? "edit" : "add") : "create";
   const preview = state.preview;
-  const matchingPreview = preview?.kind === "style-opacity" && preview.entity === entityId
+  const matchingPreview = preview?.kind === `style-${property}` && preview.entity === entityId
     && preview.operation === operation && (operation === "create" || preview.keyframe_tick === state.tick);
 
   const form = element("form", "", "group-track-form");
-  form.dataset.opacityAuthoring = "";
+  form.dataset[`${property}Authoring`] = "";
   const value = document.createElement("input");
-  value.type = "number";
-  value.min = "0";
-  value.max = "1";
-  value.step = "any";
+  value.type = isFill ? "text" : "number";
+  if (isFill) {
+    value.spellcheck = false;
+    value.autocomplete = "off";
+  } else {
+    value.min = "0";
+    value.max = "1";
+    value.step = "any";
+  }
   value.required = true;
   value.value = (matchingPreview ? preview.value : null)
-    ?? key?.value ?? (track ? state.motionValues[track.id] : style.opacity);
-  const label = element("label", track ? "不透明度值" : "不透明度首帧（Tick 0）");
+    ?? key?.value ?? (track ? state.motionValues[track.id] : style[property]);
+  const label = element("label", track ? `${name}值` : `${name}首帧（Tick 0）`);
   label.append(value);
-  form.append(element("h3", "不透明度动画"), label);
+  form.append(element("h3", `${name}动画`), label);
 
   const interpolation = document.createElement("select");
   if (!track) {
-    for (const [kind, name] of Object.entries(interpolationNames)) {
-      interpolation.add(new Option(name, kind));
+    const available = isFill ? { hold: "保持" } : interpolationNames;
+    for (const [kind, caption] of Object.entries(available)) {
+      interpolation.add(new Option(caption, kind));
     }
     if (matchingPreview) interpolation.value = preview.interpolation;
-    const caption = element("label", "不透明度插值");
+    const caption = element("label", `${name}插值`);
     caption.append(interpolation);
     form.append(caption);
   }
 
   const caption = {
-    create: "预览创建不透明度轨道",
-    add: "预览添加不透明度关键帧",
-    edit: "预览修改不透明度关键帧",
+    create: `预览创建${name}轨道`,
+    add: `预览添加${name}关键帧`,
+    edit: `预览修改${name}关键帧`,
   }[operation];
   const submit = element("button", caption, "outline");
   submit.type = "submit";
@@ -458,8 +502,9 @@ function renderOpacityAuthoring(panel, entityId) {
     if (submit.disabled || !value.reportValidity()) return;
     const target = track ? { track: track.id } : { entity: entityId, interpolation: interpolation.value };
     if (key) target.keyframe = key.id;
-    perform("preview-edit-opacity", { operation, ...target, value: value.valueAsNumber },
-      "已预览不透明度修改");
+    perform(`preview-edit-${property}`, {
+      operation, ...target, value: isFill ? value.value : value.valueAsNumber,
+    }, `已预览${name}修改`);
   });
   form.append(submit);
   panel.append(form);
@@ -480,7 +525,8 @@ function renderInspector() {
   }
   panel.append(element("h3", layer.name || layer.id));
   if (op) panel.append(element("p", shapeNames[op.type] || op.type, "op-type"));
-  renderOpacityAuthoring(panel, layer.id);
+  renderStyleAuthoring(panel, layer.id, "opacity");
+  renderStyleAuthoring(panel, layer.id, "fill");
   const numeric = Object.entries(op?.parameters ?? {}).filter(([, value]) => typeof value === "number");
   if (!numeric.length) {
     panel.append(element("p", "此图层没有可编辑的数值参数。", "help"));
@@ -530,7 +576,9 @@ function playheadEndLimit() {
   if (state.source) return state.source.lastTick;
   const hasGroupTrack = Object.values(state.groupTrackTargets ?? {}).some((targets) =>
     Object.values(targets).some((target) => target.track !== null));
-  return hasGroupTrack ? null : state.authoredEndTick;
+  const hasCameraTrack = tracks().some((track) => track.target.camera === "presentation"
+    && track.value_type === "number" && !track.provenance);
+  return hasGroupTrack || hasCameraTrack ? null : state.authoredEndTick;
 }
 
 function renderTimeline() {
@@ -630,9 +678,13 @@ function renderProject() {
       const track = tracks().find((item) => item.id === preview.track);
       const label = preview.kind === "group-keyframe-add" ? "添加关键帧" : "修改关键帧";
       summary = `${label} · ${displayName(trackOwner(track))} · ${trackLabel(track)} · Tick ${preview.keyframe_tick} = ${preview.value}`;
-    } else if (preview.kind === "style-opacity") {
+    } else if (preview.kind === "camera-motion") {
       const label = { create: "建轨", add: "添加关键帧", edit: "修改关键帧" }[preview.operation];
-      summary = `${label} · ${displayName(preview.entity)} · 不透明度 · Tick ${preview.keyframe_tick} = ${preview.value}`;
+      summary = `${label} · 相机 · ${parameterNames[preview.property]} · Tick ${preview.keyframe_tick} = ${preview.value}`;
+    } else if (["style-opacity", "style-fill"].includes(preview.kind)) {
+      const label = { create: "建轨", add: "添加关键帧", edit: "修改关键帧" }[preview.operation];
+      const property = preview.kind === "style-fill" ? "fill" : "opacity";
+      summary = `${label} · ${displayName(preview.entity)} · ${parameterNames[property]} · Tick ${preview.keyframe_tick} = ${preview.value}`;
     }
     $("preview-summary").textContent = summary;
   }

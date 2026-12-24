@@ -108,6 +108,37 @@ def check_group_affine_envelope(document: dict[str, Any], group_id: str) -> None
         raise ValueError("无法证明对象组关键帧的组合变换在全部时间均有限") from exc
 
 
+def check_camera_affine_envelope(document: dict[str, Any]) -> None:
+    """Bound the Camera matrix and every transformed Group for all sampled ticks."""
+    try:
+        channels: _ChannelValues = {}
+        for track in document["animation"]["content"]:
+            target = track["target"]
+            if "group" in target:
+                channels[("group", target["group"], target["property"])] = _track_values(track)
+            elif "camera" in target:
+                channels[("camera", target["camera"], target["property"])] = _track_values(track)
+        camera = document["presentation"]["camera"]
+        if min(channels.get(("camera", "presentation", "scale"), [camera["scale"]])) <= 0:
+            raise ValueError("Camera scale must be positive")
+        rotation = _channel_magnitude(
+            channels, "camera", "presentation", "rotation_degrees", camera["rotation_degrees"]
+        )
+        _finite(math.radians(rotation))
+        camera_coefficient, camera_offset = _camera_affine_bound(camera, channels)
+        for group in document.get("groups", []):
+            transform = group.get("transform")
+            if transform is None:
+                continue
+            coefficient, offset = _group_affine_bound(group["id"], transform, channels)
+            matrix_term = _product(camera_coefficient, coefficient)
+            offset_term = _product(camera_coefficient, offset)
+            _sum(matrix_term, matrix_term)
+            _sum(offset_term, offset_term, camera_offset)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError("无法证明相机及对象组的组合变换在全部时间均有限") from exc
+
+
 def _geometry_extent(geometry: dict[str, Any], stroke: float) -> float:
     kind = geometry["kind"]
     if kind in _PRIMITIVE_AXES:
