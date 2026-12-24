@@ -11,7 +11,7 @@ authorized write domain.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -100,6 +100,7 @@ class MotionHintPlan:
     subject_rects: dict[int, tuple[Rect, ...]]
     alignment_steps: dict[tuple[int, int], tuple[int, int]]
     issues: tuple[str, ...]
+    source_bytes: bytes | None = field(default=None, repr=False, compare=False)
 
     @property
     def usable(self) -> bool:
@@ -290,10 +291,24 @@ def load_motion_hint(
             reason="no hint sidecar supplied",
             digest=None,
         )
-    digest = None
     try:
         data = path.read_bytes()
-        digest = digest_bytes(data)
+    except OSError:
+        return _reject(
+            mode=mode,
+            status=HintStatus.REJECTED_INTEGRITY,
+            reason="unreadable or invalid JSON hint",
+            digest=None,
+        )
+    plan = _parse_hint(data, mode, manifest, min_confidence, max_alignment_px)
+    return replace(plan, source_bytes=data)
+
+
+def _parse_hint(
+    data: bytes, mode: str, manifest: dict, min_confidence: float, max_alignment_px: int
+) -> MotionHintPlan:
+    digest = digest_bytes(data)
+    try:
         payload = parse_evidence(data)
         forbidden = _forbidden_key(payload)
     except (ValueError, RecursionError, OSError):

@@ -151,6 +151,10 @@ def validate_region(
     protection[py0:py1, px0:px1] = True
     if np.any(photometric & ~protection):
         raise AuthorizationError("the photometric ROI must stay inside the protection domain")
+    # Empty disables photometric writes. A nonempty mask is one explicit
+    # half-open rectangle inside the feather-expanded protection domain.
+    if photometric.any():
+        _rectangle_from_mask(photometric, "photometric ROI")
     for index, (defect_mask, ghost_mask, donor_mask) in enumerate(
         zip(defect, ghost, donor_valid, strict=True)
     ):
@@ -167,6 +171,8 @@ def validate_region(
             raise AuthorizationError(f"ghost[{index}] must stay inside the repair ROI")
         if np.any(defect_mask & ghost_mask):
             raise AuthorizationError(f"defect[{index}] and ghost[{index}] must be disjoint")
+        if np.any(np.logical_and(donor_mask, np.logical_or(defect_mask, ghost_mask))):
+            raise AuthorizationError(f"donor_valid[{index}] must exclude defect and ghost pixels")
     if not np.any(defect_mask_union(defect, ghost)):
         raise AuthorizationError("at least one repair pixel is required")
     return RepairRegion(

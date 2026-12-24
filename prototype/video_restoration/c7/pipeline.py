@@ -8,7 +8,6 @@ offline scoring data.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from dataclasses import dataclass
 from fractions import Fraction
@@ -60,7 +59,7 @@ class RunError(ValueError):
 class InputBundle:
     root: Path
     manifest: dict
-    manifest_sha256: str
+    manifest_bytes: bytes
     frames: np.ndarray
     records: list[dict]
     clip_id: str
@@ -71,6 +70,10 @@ class InputBundle:
     ticks_per_second: int
     frame_ticks: tuple[int, ...]
     bundle_digest: str
+
+    @property
+    def manifest_sha256(self) -> str:
+        return digest_bytes(self.manifest_bytes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +214,7 @@ def load_input_bundle(directory: Path) -> InputBundle:
     return InputBundle(
         root=directory,
         manifest=manifest,
-        manifest_sha256=digest_bytes(manifest_data),
+        manifest_bytes=manifest_data,
         frames=frames,
         records=records,
         clip_id=clip_id,
@@ -225,7 +228,7 @@ def load_input_bundle(directory: Path) -> InputBundle:
     )
 
 
-def _load_mask_manifest(directory: Path, bundle: InputBundle) -> tuple[int, dict, str]:
+def _load_mask_manifest(directory: Path, bundle: InputBundle) -> tuple[int, dict, bytes]:
     path = directory / "mask-manifest.json"
     if not path.is_file():
         raise RunError("mask bundle is missing mask-manifest.json")
@@ -254,7 +257,7 @@ def _load_mask_manifest(directory: Path, bundle: InputBundle) -> tuple[int, dict
         or not all(isinstance(value, int) and not isinstance(value, bool) for value in roi)
     ):
         raise RunError("mask repair_roi must be a four-integer list")
-    return feather, manifest, digest_bytes(data)
+    return feather, manifest, data
 
 
 def _fingerprint_tree(directory: Path) -> dict[str, str]:
@@ -517,11 +520,15 @@ def run_pipeline(
     if hint_path is not None and output_dir == hint_path:
         raise RunError("output must not replace the hint sidecar")
 
+    # Include even extra files in the before/after tree comparison. Separately
+    # bind the bytes actually decoded so a transient swap cannot pass this check.
+    initial_input = _fingerprint_tree(input_dir)
+    initial_masks = _fingerprint_tree(mask_dir)
     bundle = load_input_bundle(input_dir)
     if bundle.fps.denominator != 1:
         raise RunError("C7 media export currently requires an integer fps")
     config = load_config(config_path)
-    mask_feather, mask_manifest, mask_manifest_digest = _load_mask_manifest(mask_dir, bundle)
+    mask_feather, mask_manifest, mask_bytes = _load_mask_manifest(mask_dir, bundle)
     region, mask_records = load_mask_bundle(
         mask_dir,
         width=bundle.width,
@@ -550,23 +557,27 @@ def run_pipeline(
         max_alignment_px=config.hint_max_alignment_px,
     )
 
-    if hint.digest is None:
-        hint_path = None
-    source_before = {
-        "input": _fingerprint_tree(input_dir),
-        "masks": _fingerprint_tree(mask_dir),
-        "hint": digest_file(hint_path) if hint_path is not None else None,
-        "config": digest_file(config_path),
+    # Never reopen a validated path to publish its evidence.
+    snapshots = {
+        "input-manifest.json": (input_dir / "video-manifest.json", bundle.manifest_bytes),
+        "mask-manifest.json": (mask_dir / "mask-manifest.json", mask_bytes),
+        "config.json": (config_path, config.source_bytes),
+    }
+    if hint_path is not None and hint.source_bytes is not None:
+        snapshots["motion-hints.json"] = (hint_path, hint.source_bytes)
+    snapshot_digests = {name: digest_bytes(data) for name, (_, data) in snapshots.items()}
+    decoded_input = {record["file"]: record["file_sha256"] for record in bundle.records}
+    decoded_masks = {
+        f"{role}/{record['file']}": record["sha256"]
+        for role, records in mask_records.items()
+        for record in records
     }
 
     output_dir.mkdir(parents=True, exist_ok=False)
     diagnostics: list[str] = []
     try:
-        shutil.copyfile(input_dir / "video-manifest.json", output_dir / "input-manifest.json")
-        shutil.copyfile(mask_dir / "mask-manifest.json", output_dir / "mask-manifest.json")
-        shutil.copyfile(config_path, output_dir / "config.json")
-        if hint_path is not None:
-            shutil.copyfile(hint_path, output_dir / "motion-hints.json")
+        for name, (_, data) in snapshots.items():
+            (output_dir / name).write_bytes(data)
         original_records = save_sequence(output_dir / "frames-original", bundle.frames)
         if [item["pixel_sha256"] for item in original_records] != [
             item["pixel_sha256"] for item in bundle.records
@@ -699,19 +710,32 @@ def run_pipeline(
     export_manifest = _export_manifest(bundle, run_id, media, media_error)
     write_json(output_dir / "video-export-manifest.json", export_manifest)
 
-    source_after = {
-        "input": _fingerprint_tree(input_dir),
-        "masks": _fingerprint_tree(mask_dir),
-        "hint": digest_file(hint_path) if hint_path is not None else None,
-        "config": digest_file(config_path),
-    }
-    source_unchanged = source_after == source_before
+    try:
+        source_unchanged = (
+            _fingerprint_tree(input_dir) == initial_input
+            and _fingerprint_tree(mask_dir) == initial_masks
+            and decoded_input.items() <= initial_input.items()
+            and decoded_masks.items() <= initial_masks.items()
+            and all(
+                digest_file(path) == snapshot_digests[name] for name, (path, _) in snapshots.items()
+            )
+        )
+    except OSError:
+        source_unchanged = False
+    try:
+        archive_matches = all(
+            digest_file(output_dir / name) == value for name, value in snapshot_digests.items()
+        )
+    except OSError:
+        archive_matches = False
+    if not archive_matches:
+        diagnostics.append("archived evidence does not match the validated bytes")
     if not source_unchanged:
         diagnostics.append("source input changed during the run")
     if repair_error is not None:
         status = "FAILED"
         exit_code = 7
-    elif not source_unchanged:
+    elif not source_unchanged or not archive_matches:
         status = "FAILED"
         exit_code = 7
     elif media["status"] == "FAILED":
@@ -725,7 +749,7 @@ def run_pipeline(
         exit_code = 0
 
     authorization_summary = authorization.summary()
-    authorization_summary["mask_manifest_sha256"] = mask_manifest_digest
+    authorization_summary["mask_manifest_sha256"] = snapshot_digests["mask-manifest.json"]
     authorization_summary["mask_records"] = mask_records
     manifest = {
         "profile": C7_PROFILE,
@@ -754,7 +778,9 @@ def run_pipeline(
             ),
             "endpoint_rule": "left-closed-right-open",
             "bundle_digest": bundle.bundle_digest,
-            "input_manifest_sha256": bundle.manifest_sha256,
+            "input_manifest_sha256": snapshot_digests["input-manifest.json"],
+            "snapshot_sha256": snapshot_digests,
+            "archive_matches": archive_matches,
             "source_unchanged": source_unchanged,
             "input_snapshot": "frames-original",
         },

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from .hints import HINT_MODES
-from .util import digest_json, read_json
+from .util import digest_json, parse_evidence
 
 CONFIG_PROFILE = "svm-c7-restoration-config@0.1"
 
@@ -92,6 +92,8 @@ class RepairConfig:
     hint_mode: str
     hint_min_confidence: float
     hint_max_alignment_px: int
+    # Raw evidence is separate from the normalized configuration identity.
+    source_bytes: bytes = field(default=b"", repr=False, compare=False)
 
     @property
     def digest(self) -> str:
@@ -219,4 +221,9 @@ def parse_config(payload: object) -> RepairConfig:
 
 
 def load_config(path: Path) -> RepairConfig:
-    return parse_config(read_json(path))
+    data = path.read_bytes()
+    try:
+        payload = parse_evidence(data)
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f"{path.name}: invalid JSON: {error}") from error
+    return replace(parse_config(payload), source_bytes=data)

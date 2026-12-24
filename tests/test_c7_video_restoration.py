@@ -16,11 +16,13 @@ import unittest
 from contextlib import redirect_stderr
 from fractions import Fraction
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
 
 from prototype.video_restoration import sequence
+from prototype.video_restoration.c7 import pipeline
 from prototype.video_restoration.c7.__main__ import main
 from prototype.video_restoration.c7.config import load_config, parse_config
 from prototype.video_restoration.c7.donors import repair_frames
@@ -562,7 +564,7 @@ class C7RestorationTests(unittest.TestCase):
         defect = [np.zeros((height, width), dtype=bool) for _ in range(frame_count)]
         defect[2][4:6, 4:6] = True
         ghost = [np.zeros((height, width), dtype=bool) for _ in range(frame_count)]
-        donor_valid = [np.ones((height, width), dtype=bool) for _ in range(frame_count)]
+        donor_valid = [~mask for mask in defect]
         mask_digests = {
             role: digest_json({"role": role})
             for role in ("roi", "stable", "defect", "ghost", "donor_valid", "photometric")
@@ -637,6 +639,194 @@ class C7RestorationTests(unittest.TestCase):
         self.assertFalse(np.array_equal(unhinted.frames[2][4:6, 4:6], background[4:6, 4:6]))
         authorization.assert_authorized(frames, hinted.frames)
         authorization.assert_authorized(frames, unhinted.frames)
+
+    def test_fresh_digests_cannot_authorize_contaminated_donors(self) -> None:
+        for role in ("defect", "ghost"):
+            with self.subTest(role=role):
+                masks = self._mask_copy("conflict-" + role)
+                path = masks / "mask-manifest.json"
+                manifest = json.loads(path.read_bytes())
+                i = next(i for i, mask in enumerate(getattr(self.region, role)) if mask.any())
+                record = manifest["roles"]["donor_valid"]["files"][i]
+                donor = masks / "donor_valid" / record["file"]
+                with Image.open(donor) as image:
+                    pixels = np.array(image)
+                pixels[getattr(self.region, role)[i]] = 255
+                Image.fromarray(pixels).save(donor)
+                record["file_sha256"] = sequence.digest(donor.read_bytes())
+                record["pixel_sha256"] = sequence.digest(pixels.tobytes())
+                self._write_json(path, manifest)
+                out = self.root / ("rejected-" + role)
+                with patch.object(pipeline, "authorize") as authorize_mock:
+                    with self.assertRaisesRegex(AuthorizationError, "donor_valid.*must exclude"):
+                        run_pipeline(
+                            input_dir=self.fixture.input,
+                            mask_dir=masks,
+                            config_path=self.fixture.config,
+                            output_dir=out,
+                            export=False,
+                        )
+                    authorize_mock.assert_not_called()
+                self.assertFalse(out.exists())
+
+    def test_persistent_ghost_without_donors_stays_unresolved(self) -> None:
+        # Reviewer reproduction. The target is dirty in every frame.
+        frames = np.full((24, 256, 256, 3), 100, dtype=np.uint8)
+        frames[:, 7, 7] = 150
+        frames[12, 7, 7] = 130
+        empty = np.zeros((256, 256), dtype=bool)
+        roi = empty.copy()
+        roi[4:12, 4:12] = True
+        dirty = empty.copy()
+        dirty[7, 7] = True
+        config = parse_config({"photometric": {"enabled": False}, "hints": {"mode": "off"}})
+        plan = load_motion_hint(
+            None, mode="off", manifest={}, min_confidence=0.9, max_alignment_px=8
+        )
+
+        def region(ghost, donors):
+            return validate_region(
+                width=256,
+                height=256,
+                frame_count=24,
+                roi_xyxy=(4, 4, 12, 12),
+                feather_px=0,
+                roi=roi,
+                stable=~roi,
+                photometric=empty,
+                defect=(empty,) * 24,
+                ghost=ghost,
+                donor_valid=donors,
+                mask_digests={},
+            )
+
+        with self.assertRaisesRegex(AuthorizationError, "donor_valid"):
+            region((dirty,) * 24, (~empty,) * 24)
+        for persistent in (True, False):
+            with self.subTest(persistent=persistent):
+                ghost = tuple(dirty if persistent or i == 12 else empty for i in range(24))
+                masks = region(ghost, tuple(~m for m in ghost))
+                auth = authorize(masks, config_digest=config.digest)
+                result = repair_frames(frames, auth, plan, config)
+                auth.assert_authorized(frames, result.frames)
+                if persistent:
+                    self.assertEqual(
+                        (result.resolved_pixels, result.unresolved_pixels, result.changed_pixels),
+                        (0, 24, 0),
+                    )
+                    np.testing.assert_array_equal(result.frames, frames)
+                else:
+                    self.assertEqual(
+                        (result.resolved_pixels, result.unresolved_pixels, result.changed_pixels),
+                        (1, 0, 1),
+                    )
+                    np.testing.assert_array_equal(result.frames[12, 7, 7], [150] * 3)
+
+    def test_photometric_write_mask_must_be_rectangular_when_nonempty(self) -> None:
+        r = self.region
+        photo = r.photometric.copy()
+        rows, cols = np.nonzero(photo)
+        photo[rows[0], cols[0]] = False
+        with self.assertRaisesRegex(AuthorizationError, "one half-open rectangle"):
+            validate_region(
+                width=r.width,
+                height=r.height,
+                frame_count=r.frame_count,
+                roi_xyxy=r.roi_xyxy,
+                feather_px=r.feather_px,
+                roi=r.roi,
+                stable=r.stable,
+                photometric=photo,
+                defect=r.defect,
+                ghost=r.ghost,
+                donor_valid=r.donor_valid,
+                mask_digests=r.mask_digests,
+            )
+
+    def test_config_swap_after_validation_seals_original_and_fails(self) -> None:
+        path = self.root / "swapped-config.json"
+        original = self.fixture.config.read_bytes()
+        path.write_bytes(original)
+
+        def swap(source):
+            validated = load_config(source)
+            path.write_bytes(b'{"repair":{"window_radius":0}}')
+            return validated
+
+        with patch.object(pipeline, "load_config", side_effect=swap):
+            run = run_pipeline(
+                input_dir=self.fixture.input,
+                mask_dir=self.fixture.masks,
+                config_path=path,
+                output_dir=self.root / "swapped-config",
+                export=False,
+            )
+        self.assertEqual((run.exit_code, run.manifest["status"]), (7, "FAILED"))
+        self.assertFalse(run.manifest["source"]["source_unchanged"])
+        self.assertTrue(run.manifest["source"]["archive_matches"])
+        self.assertEqual((run.output / "config.json").read_bytes(), original)
+        self.assertEqual(
+            run.manifest["source"]["snapshot_sha256"]["config.json"], sequence.digest(original)
+        )
+        self.assertEqual(run.manifest["config"], load_config(self.fixture.config).record())
+
+    def test_input_mask_and_hint_evidence_is_bound_to_the_consumed_bytes(self) -> None:
+        inp = self._input_copy("swap-input")
+        masks = self._mask_copy("swap-masks")
+        hint = self.root / "swap-hint.json"
+        hint.write_bytes(self.fixture.hints["valid"].read_bytes())
+        paths = {
+            "input-manifest.json": inp / "video-manifest.json",
+            "mask-manifest.json": masks / "mask-manifest.json",
+            "motion-hints.json": hint,
+        }
+        original = {k: v.read_bytes() for k, v in paths.items()}
+
+        def swap(*args, **kwargs):
+            loaded = load_motion_hint(*args, **kwargs)
+            for path in paths.values():
+                path.write_bytes(b"{}")
+            return loaded
+
+        with patch.object(pipeline, "load_motion_hint", side_effect=swap):
+            run = run_pipeline(
+                input_dir=inp,
+                mask_dir=masks,
+                config_path=self.fixture.config,
+                output_dir=self.root / "swapped-manifests",
+                hint_path=hint,
+                export=False,
+            )
+        self.assertEqual(run.exit_code, 7)
+        source = run.manifest["source"]
+        self.assertFalse(source["source_unchanged"])
+        self.assertTrue(source["archive_matches"])
+        for name, data in original.items():
+            self.assertEqual((run.output / name).read_bytes(), data)
+            self.assertEqual(source["snapshot_sha256"][name], sequence.digest(data))
+        self.assertEqual(
+            source["input_manifest_sha256"], source["snapshot_sha256"]["input-manifest.json"]
+        )
+        self.assertEqual(
+            run.manifest["authorization"]["mask_manifest_sha256"],
+            source["snapshot_sha256"]["mask-manifest.json"],
+        )
+        self.assertEqual(
+            run.manifest["motion_hints"]["digest"], source["snapshot_sha256"]["motion-hints.json"]
+        )
+
+    def test_archive_mismatch_fails_even_if_sources_match(self) -> None:
+        out = self.root / "archive-changed"
+
+        def change(*args, **kwargs):
+            (out / "config.json").write_bytes(b"{}")
+            return repair_frames(*args, **kwargs)
+
+        with patch.object(pipeline, "repair_frames", side_effect=change):
+            run = self._run(out.name)
+        self.assertEqual((run.exit_code, run.manifest["status"]), (7, "FAILED"))
+        self.assertTrue(run.manifest["source"]["source_unchanged"])
+        self.assertFalse(run.manifest["source"]["archive_matches"])
 
     def test_mask_file_digest_tamper_is_rejected(self) -> None:
         masks = self._mask_copy("masks-tampered-file")

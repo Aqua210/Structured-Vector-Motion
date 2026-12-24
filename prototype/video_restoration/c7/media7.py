@@ -132,12 +132,12 @@ def _verify_video(path: Path, expected: np.ndarray, *, fps: int, comparison: boo
         if (
             codec.name != "h264"
             or codec.pix_fmt != "yuv420p"
-            or stream.width != expected_width
-            or stream.height != expected_height
+            or codec.width != expected_width
+            or codec.height != expected_height
         ):
             raise Media7Error(
                 f"{path.name}: unexpected stream {codec.name}/{codec.pix_fmt} "
-                f"{stream.width}x{stream.height}",
+                f"{codec.width}x{codec.height}",
                 exit_code=7,
             )
         average_rate = stream.average_rate
@@ -194,8 +194,8 @@ def _verify_video(path: Path, expected: np.ndarray, *, fps: int, comparison: boo
         metadata = {
             "codec": codec.name,
             "pix_fmt": codec.pix_fmt,
-            "width": stream.width,
-            "height": stream.height,
+            "width": codec.width,
+            "height": codec.height,
             "fps": {"numerator": fps, "denominator": 1},
             "nb_frames": int(stream.frames) if stream.frames else len(frames),
             "color": color,
